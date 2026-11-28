@@ -4,7 +4,7 @@
     Разбор INI выполняет Config.ps1, запуск процессов — Installer.ps1.
 #>
 
-function Read-MinstInput {
+function Read-VInstallInput {
     <#
         Read-Host, который не падает при закрытом вводе.
         Возвращает $null, если ввод недоступен (например, поток уже закончился).
@@ -19,7 +19,7 @@ function Read-MinstInput {
     return [string]$value
 }
 
-function Read-MinstKey {
+function Read-VInstallKey {
     <#
         Читает одну клавишу без ожидания Enter.
         Возвращает символ, пустую строку для Enter или $null при недоступном вводе.
@@ -35,7 +35,7 @@ function Read-MinstKey {
         $key = [Console]::ReadKey($true)
     } catch {
         Write-Host ''
-        return Read-MinstInput -Prompt $Prompt
+        return Read-VInstallInput -Prompt $Prompt
     }
 
     $ch = $key.KeyChar
@@ -53,7 +53,7 @@ function Read-MinstKey {
     return [string]$ch
 }
 
-function Read-MinstChoice {
+function Read-VInstallChoice {
     <#
         Читает выбор из меню без обязательного Enter.
         Для однозначных меню достаточно одного нажатия.
@@ -66,7 +66,7 @@ function Read-MinstChoice {
         [int]$MaxIndex = 9
     )
 
-    $first = Read-MinstKey -Prompt $Prompt
+    $first = Read-VInstallKey -Prompt $Prompt
     if ($null -eq $first) { return $null }
     if ($first -eq '') { return '' }
 
@@ -101,10 +101,10 @@ function Read-MinstChoice {
     return $buffer
 }
 
-# Confirm-MinstAction удалён: подтверждения отключены по решению пользователя.
+# Подтверждения действий отключены по решению пользователя.
 
-function Wait-MinstContinue {
-    [void](Read-MinstKey 'Нажмите любую клавишу для возврата в меню')
+function Wait-VInstallContinue {
+    [void](Read-VInstallKey 'Нажмите любую клавишу для возврата в меню')
 }
 
 function Invoke-MenuAction {
@@ -116,10 +116,10 @@ function Invoke-MenuAction {
         [scriptblock]$Action
     )
 
-    Write-MinstLog -Message ("Запуск действия: {0}" -f $Title)
+    Write-VInstallLog -Message ("Запуск действия: {0}" -f $Title)
     $result = & $Action
     if ($null -ne $result) {
-        Show-MinstResult -Result $result
+        Show-VInstallResult -Result $result
     }
 }
 
@@ -140,7 +140,7 @@ function Get-ProgramItems {
     $entries = @()
     if (Test-Path -LiteralPath $script:IniPath -PathType Leaf) {
         try {
-            $entries = @(Read-MinstIni -Path $script:IniPath)
+            $entries = @(Read-VInstallIni -Path $script:IniPath)
         } catch {
             Write-Host ("[ОШИБКА] Не удалось прочитать minst.ini: {0}" -f $_.Exception.Message) -ForegroundColor Red
         }
@@ -150,7 +150,7 @@ function Get-ProgramItems {
 
     $items = New-Object System.Collections.ArrayList
     foreach ($exe in $exes) {
-        $match = Get-MinstMatches -Entries $entries -ExePath $exe.FullName -ProjectRoot $script:ProjectRoot
+        $match = Get-VInstallMatches -Entries $entries -ExePath $exe.FullName -ProjectRoot $script:ProjectRoot
         $marker = switch ($match.Status) {
             'Found'     { '[ключ найден]' }
             'Ambiguous' { '[несколько ключей]' }
@@ -161,7 +161,7 @@ function Get-ProgramItems {
         [void]$items.Add([pscustomobject]@{
             Exe         = $exe
             Match       = $match
-            DisplayName = Get-MinstDisplayName -Match $match
+            DisplayName = Get-VInstallDisplayName -Match $match
             Marker      = $marker
         })
     }
@@ -169,7 +169,7 @@ function Get-ProgramItems {
     return @($items)
 }
 
-function Select-MinstVariant {
+function Select-VInstallVariant {
     param(
         [Parameter(Mandatory = $true)]
         $Match
@@ -200,7 +200,7 @@ function Select-MinstVariant {
     Write-Host '  0. Отмена'
 
     while ($true) {
-        $answer = Read-MinstChoice -Prompt 'Выбери вариант' -MaxIndex $variants.Count
+        $answer = Read-VInstallChoice -Prompt 'Выбери вариант' -MaxIndex $variants.Count
         if ($null -eq $answer) { return $null }
         if ($answer.Trim() -eq '0') { return $null }
 
@@ -229,7 +229,7 @@ function Invoke-ProgramInstallation {
             $displayName = $entry.Name
         }
         'Ambiguous' {
-            $entry = Select-MinstVariant -Match $match
+            $entry = Select-VInstallVariant -Match $match
             if ($null -eq $entry) { return }
             $arguments = $entry.Key
             $displayName = $entry.Name
@@ -251,13 +251,13 @@ function Invoke-ProgramInstallation {
     Write-Host ("Файл:      {0}" -f $Item.Exe.FullName)
     Write-Host ("Аргументы: {0}" -f $argumentsText)
 
-    $result = Invoke-MinstProcess `
+    $result = Invoke-VInstallProcess `
         -FilePath $Item.Exe.FullName `
         -Arguments $arguments `
         -WorkingDirectory (Split-Path -Parent $Item.Exe.FullName) `
         -DisplayName $displayName
 
-    Show-MinstResult -Result $result
+    Show-VInstallResult -Result $result
 }
 
 function Invoke-AllProgramInstallations {
@@ -291,7 +291,7 @@ function Invoke-AllProgramInstallations {
 
     Write-Host ''
 
-    Write-MinstLog -Message 'Старт установки всех программ из software'
+    Write-VInstallLog -Message 'Старт установки всех программ из software'
 
     $installed = 0
     $failed = 0
@@ -313,12 +313,12 @@ function Invoke-AllProgramInstallations {
         } elseif ($item.Match.Status -eq 'Ambiguous') {
             Write-Host ''
             Write-Host ("[ВЫБОР] {0}: в minst.ini несколько разных ключей." -f $item.DisplayName) -ForegroundColor Yellow
-            $entry = Select-MinstVariant -Match $item.Match
+            $entry = Select-VInstallVariant -Match $item.Match
             if ($null -eq $entry) {
                 $install = $false
                 $skipped++
                 Write-Host ("[ПРОПУЩЕНО] {0}" -f $item.DisplayName) -ForegroundColor Yellow
-                Write-MinstLog -Message ("Установка всех: {0} пропущена (вариант не выбран)" -f $item.Exe.Name) -Level 'WARN'
+                Write-VInstallLog -Message ("Установка всех: {0} пропущена (вариант не выбран)" -f $item.Exe.Name) -Level 'WARN'
             } else {
                 $arguments = $entry.Key
                 $displayName = $entry.Name
@@ -328,7 +328,7 @@ function Invoke-AllProgramInstallations {
             $skipped++
             Write-Host ''
             Write-Host ("[ПРОПУЩЕНО] {0}: тихий ключ не найден." -f $item.DisplayName) -ForegroundColor Yellow
-            Write-MinstLog -Message ("Установка всех: {0} пропущена (ключ не найден)" -f $item.Exe.Name) -Level 'WARN'
+            Write-VInstallLog -Message ("Установка всех: {0} пропущена (ключ не найден)" -f $item.Exe.Name) -Level 'WARN'
         }
 
         if (-not $install) { continue }
@@ -340,13 +340,13 @@ function Invoke-AllProgramInstallations {
         Write-Host ("Файл:      {0}" -f $item.Exe.FullName)
         Write-Host ("Аргументы: {0}" -f $argumentsText)
 
-        $result = Invoke-MinstProcess `
+        $result = Invoke-VInstallProcess `
             -FilePath $item.Exe.FullName `
             -Arguments $arguments `
             -WorkingDirectory (Split-Path -Parent $item.Exe.FullName) `
             -DisplayName $displayName
 
-        Show-MinstResult -Result $result
+        Show-VInstallResult -Result $result
 
         if ($result.Ok) {
             $installed++
@@ -375,7 +375,7 @@ function Invoke-AllProgramInstallations {
         Write-Host '[ВНИМАНИЕ] Установка остановлена пользователем.' -ForegroundColor Yellow
     }
 
-    Write-MinstLog -Message ("Установка всех программ: завершено {0}, ошибок {1}, пропущено {2}" -f $installed, $failed, $skipped)
+    Write-VInstallLog -Message ("Установка всех программ: завершено {0}, ошибок {1}, пропущено {2}" -f $installed, $failed, $skipped)
 }
 
 function Show-ProgramMenu {
@@ -401,7 +401,7 @@ function Show-ProgramMenu {
         Write-Host '  A. Установить все программы'
         Write-Host '  0. Назад'
         Write-Host ''
-        $answer = Read-MinstChoice -Prompt 'Выбери программу' -MaxIndex $items.Count
+        $answer = Read-VInstallChoice -Prompt 'Выбери программу' -MaxIndex $items.Count
         if ($null -eq $answer) { return }
 
         $answerText = $answer.Trim()
@@ -410,7 +410,7 @@ function Show-ProgramMenu {
 
         if ($answerText -match '^(a|а)$') {
             Invoke-AllProgramInstallations
-            Wait-MinstContinue
+            Wait-VInstallContinue
             continue
         }
 
@@ -422,7 +422,7 @@ function Show-ProgramMenu {
         }
 
         Invoke-ProgramInstallation -Item $items[$index - 1]
-        Wait-MinstContinue
+        Wait-VInstallContinue
     }
 }
 
@@ -430,7 +430,7 @@ function Show-MainMenu {
     while ($true) {
         Clear-Host
         Write-Host '==================================================='
-        Write-Host '                  MINSTALL-TUI'
+        Write-Host '                  VINSTALL'
         Write-Host '==================================================='
         Write-Host ''
         Write-Host '  1 - Установить программу из software'
@@ -447,7 +447,7 @@ function Show-MainMenu {
         Write-Host ''
         Write-Host '==================================================='
 
-        $choice = Read-MinstChoice -Prompt 'Выбери пункт' -MaxIndex 9
+        $choice = Read-VInstallChoice -Prompt 'Выбери пункт' -MaxIndex 9
         if ($null -eq $choice) { return }
 
         switch ($choice.Trim()) {
@@ -464,27 +464,27 @@ function Show-MainMenu {
             }
             '4' {
                 Invoke-MenuAction -Title 'активацию Windows/Office (MAS)' -Action { Invoke-Activation }
-                Wait-MinstContinue
+                Wait-VInstallContinue
             }
             '5' {
                 Invoke-MenuAction -Title 'очистку Windows 11 (Win11Debloat)' -Action { Invoke-Debloat }
-                Wait-MinstContinue
+                Wait-VInstallContinue
             }
             '6' {
                 Invoke-MenuAction -Title 'добавление значков и ярлыков' -Action { Invoke-Shortcuts }
-                Wait-MinstContinue
+                Wait-VInstallContinue
             }
             '7' {
                 Invoke-MenuAction -Title 'импорт Wi-Fi и подключение' -Action { Invoke-WiFiImport }
-                Wait-MinstContinue
+                Wait-VInstallContinue
             }
             '8' {
                 Invoke-MenuAction -Title 'открытие Защитника Windows' -Action { Invoke-DefenderSettings }
-                Wait-MinstContinue
+                Wait-VInstallContinue
             }
             '9' {
-                Show-MinstResult -Result (Invoke-AutoSetup)
-                Wait-MinstContinue
+                Show-VInstallResult -Result (Invoke-AutoSetup)
+                Wait-VInstallContinue
             }
             '0' {
                 return

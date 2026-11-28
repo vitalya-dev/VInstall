@@ -4,8 +4,8 @@
     Поддерживает восстановление/обновление из интернета.
 #>
 
-if (-not (Get-Command Save-MinstDownload -ErrorAction SilentlyContinue)) {
-    function Save-MinstDownload {
+if (-not (Get-Command Save-VInstallDownload -ErrorAction SilentlyContinue)) {
+    function Save-VInstallDownload {
         param(
             [Parameter(Mandatory = $true)]
             [string]$Url,
@@ -23,7 +23,7 @@ if (-not (Get-Command Save-MinstDownload -ErrorAction SilentlyContinue)) {
         }
 
         Write-Host ("Загрузка: {0}" -f $Url)
-        Write-MinstLog -Message ("Загрузка: {0} -> {1}" -f $Url, $Destination)
+        Write-VInstallLog -Message ("Загрузка: {0} -> {1}" -f $Url, $Destination)
 
         try {
             if (Get-Command Invoke-WebRequest -ErrorAction SilentlyContinue) {
@@ -57,9 +57,9 @@ function Backup-DebloatLocal {
     try {
         if (Test-Path -LiteralPath $backupZip) { Remove-Item -LiteralPath $backupZip -Force -ErrorAction SilentlyContinue }
         Compress-Archive -Path ($items | ForEach-Object { $_.FullName }) -DestinationPath $backupZip -Force -ErrorAction Stop
-        Write-MinstLog -Message "Win11Debloat: локальный бэкап создан: $backupZip"
+        Write-VInstallLog -Message "Win11Debloat: локальный бэкап создан: $backupZip"
     } catch {
-        Write-MinstLog -Message ("Win11Debloat: не удалось создать локальный бэкап: {0}" -f $_.Exception.Message) -Level 'WARN'
+        Write-VInstallLog -Message ("Win11Debloat: не удалось создать локальный бэкап: {0}" -f $_.Exception.Message) -Level 'WARN'
     }
 }
 
@@ -68,7 +68,7 @@ function Restore-DebloatFromLocalArchive {
     $backupZip = Join-Path $debloatDir 'Win11Debloat_backup.zip'
 
     if (-not (Test-Path -LiteralPath $backupZip -PathType Leaf)) {
-        return New-MinstResult -Name 'Восстановление Win11Debloat' -Ok $false -Error "Локальный бэкап не найден: $backupZip"
+        return New-VInstallResult -Name 'Восстановление Win11Debloat' -Ok $false -Error "Локальный бэкап не найден: $backupZip"
     }
 
     $extractDir = Join-Path $script:TempDir 'Win11Debloat_restore'
@@ -84,12 +84,12 @@ function Restore-DebloatFromLocalArchive {
         Copy-Item -Path (Join-Path $extractDir '*') -Destination $debloatDir -Recurse -Force -ErrorAction Stop
 
         $scriptPath = Get-DebloatScriptPath -DebloatDir $debloatDir
-        if (-not $scriptPath) { return New-MinstResult -Name 'Восстановление Win11Debloat' -Ok $false -Error 'После распаковки Win11Debloat.ps1 не найден' }
-        Write-MinstLog -Message "Win11Debloat восстановлен из локального бэкапа: $scriptPath"
-        return New-MinstResult -Name 'Восстановление Win11Debloat' -Ok $true
+        if (-not $scriptPath) { return New-VInstallResult -Name 'Восстановление Win11Debloat' -Ok $false -Error 'После распаковки Win11Debloat.ps1 не найден' }
+        Write-VInstallLog -Message "Win11Debloat восстановлен из локального бэкапа: $scriptPath"
+        return New-VInstallResult -Name 'Восстановление Win11Debloat' -Ok $true
     } catch {
-        Write-MinstLog -Message ("Ошибка восстановления Win11Debloat: {0}" -f $_.Exception.Message) -Level 'ERROR'
-        return New-MinstResult -Name 'Восстановление Win11Debloat' -Ok $false -Error $_.Exception.Message
+        Write-VInstallLog -Message ("Ошибка восстановления Win11Debloat: {0}" -f $_.Exception.Message) -Level 'ERROR'
+        return New-VInstallResult -Name 'Восстановление Win11Debloat' -Ok $false -Error $_.Exception.Message
     } finally {
         if (Test-Path -LiteralPath $extractDir) { Remove-Item -LiteralPath $extractDir -Recurse -Force -ErrorAction SilentlyContinue }
     }
@@ -109,7 +109,7 @@ function Update-DebloatFromInternet {
         if (Test-Path -LiteralPath $extractDir) { Remove-Item -LiteralPath $extractDir -Recurse -Force -ErrorAction SilentlyContinue }
         if (Test-Path -LiteralPath $tempZip) { Remove-Item -LiteralPath $tempZip -Force -ErrorAction SilentlyContinue }
 
-        Save-MinstDownload -Url $url -Destination $tempZip
+        Save-VInstallDownload -Url $url -Destination $tempZip
         New-Item -ItemType Directory -Path $extractDir -Force | Out-Null
         Expand-Archive -LiteralPath $tempZip -DestinationPath $extractDir -Force -ErrorAction Stop
 
@@ -129,12 +129,12 @@ function Update-DebloatFromInternet {
         Backup-DebloatLocal -DebloatDir $debloatDir
 
         $scriptPath = Get-DebloatScriptPath -DebloatDir $debloatDir
-        if (-not $scriptPath) { return New-MinstResult -Name 'Обновление Win11Debloat' -Ok $false -Error 'Загрузка завершена, но Win11Debloat.ps1 не найден' }
-        Write-MinstLog -Message "Win11Debloat обновлён из интернета: $scriptPath"
-        return New-MinstResult -Name 'Обновление Win11Debloat' -Ok $true
+        if (-not $scriptPath) { return New-VInstallResult -Name 'Обновление Win11Debloat' -Ok $false -Error 'Загрузка завершена, но Win11Debloat.ps1 не найден' }
+        Write-VInstallLog -Message "Win11Debloat обновлён из интернета: $scriptPath"
+        return New-VInstallResult -Name 'Обновление Win11Debloat' -Ok $true
     } catch {
-        Write-MinstLog -Message ("Ошибка обновления Win11Debloat: {0}" -f $_.Exception.Message) -Level 'ERROR'
-        return New-MinstResult -Name 'Обновление Win11Debloat' -Ok $false -Error $_.Exception.Message
+        Write-VInstallLog -Message ("Ошибка обновления Win11Debloat: {0}" -f $_.Exception.Message) -Level 'ERROR'
+        return New-VInstallResult -Name 'Обновление Win11Debloat' -Ok $false -Error $_.Exception.Message
     } finally {
         Remove-Item -LiteralPath $tempZip -Force -ErrorAction SilentlyContinue
         if (Test-Path -LiteralPath $extractDir) { Remove-Item -LiteralPath $extractDir -Recurse -Force -ErrorAction SilentlyContinue }
@@ -167,20 +167,20 @@ function Invoke-Debloat {
         Write-Host '  0. Назад'
         Write-Host ''
 
-        $choice = Read-MinstChoice -Prompt 'Выбери действие' -MaxIndex 3
-        if ($null -eq $choice) { return New-MinstResult -Name 'Win11Debloat' -Ok $true -Skipped $true }
+        $choice = Read-VInstallChoice -Prompt 'Выбери действие' -MaxIndex 3
+        if ($null -eq $choice) { return New-VInstallResult -Name 'Win11Debloat' -Ok $true -Skipped $true }
         switch ($choice.Trim()) {
             '2' {
                 $r = Restore-DebloatFromLocalArchive
-                Show-MinstResult -Result $r
+                Show-VInstallResult -Result $r
                 return $r
             }
             '3' {
                 $r = Update-DebloatFromInternet
-                Show-MinstResult -Result $r
+                Show-VInstallResult -Result $r
                 return $r
             }
-            '0' { return New-MinstResult -Name 'Win11Debloat' -Ok $true -Skipped $true }
+            '0' { return New-VInstallResult -Name 'Win11Debloat' -Ok $true -Skipped $true }
             default { }
         }
     }
@@ -192,19 +192,19 @@ function Invoke-Debloat {
         if (Test-Path -LiteralPath $backupZip -PathType Leaf) {
             Write-Host 'Win11Debloat.ps1 не найден, пробую восстановить из локального бэкапа...' -ForegroundColor Yellow
             $r = Restore-DebloatFromLocalArchive
-            Show-MinstResult -Result $r
+            Show-VInstallResult -Result $r
             if ($r.Ok) { $scriptPath = Get-DebloatScriptPath -DebloatDir $debloatDir }
         }
     }
 
     if (-not $scriptPath) {
-        return New-MinstResult -Name 'Win11Debloat' -Ok $false -Error "Win11Debloat.ps1 не найден. Используй пункт восстановления/загрузки в меню."
+        return New-VInstallResult -Name 'Win11Debloat' -Ok $false -Error "Win11Debloat.ps1 не найден. Используй пункт восстановления/загрузки в меню."
     }
 
     Write-Host ("Win11Debloat: {0}" -f $scriptPath)
     $arguments = '-NoProfile -ExecutionPolicy Bypass -File "{0}" -CLI -Silent -RunDefaults' -f $scriptPath
 
-    return Start-MinstProcessBackground `
+    return Start-VInstallProcessBackground `
         -FilePath 'powershell.exe' `
         -Arguments $arguments `
         -WorkingDirectory (Split-Path -Parent $scriptPath) `

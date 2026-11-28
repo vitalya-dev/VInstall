@@ -8,7 +8,7 @@ function Invoke-Shortcuts {
     $desktop = [System.Environment]::GetFolderPath('Desktop')
 
     if ([string]::IsNullOrWhiteSpace($desktop) -or -not (Test-Path -LiteralPath $desktop -PathType Container)) {
-        return New-MinstResult -Name $resultName -Ok $false -Error 'Не удалось определить папку рабочего стола'
+        return New-VInstallResult -Name $resultName -Ok $false -Error 'Не удалось определить папку рабочего стола'
     }
 
     $registryPath = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\HideDesktopIcons\NewStartPanel'
@@ -18,9 +18,9 @@ function Invoke-Shortcuts {
         }
         Set-ItemProperty -Path $registryPath -Name '{20D04FE0-3AEA-1069-A2D8-08002B30309D}' -Value 0 -Type DWord -ErrorAction Stop
         Set-ItemProperty -Path $registryPath -Name '{5399E694-6CE5-4D6C-8FCE-1D8870FDCBA0}' -Value 0 -Type DWord -ErrorAction Stop
-        Write-MinstLog -Message 'Показаны значки "Этот компьютер" и "Панель управления"'
+        Write-VInstallLog -Message 'Показаны значки "Этот компьютер" и "Панель управления"'
     } catch {
-        return New-MinstResult -Name $resultName -Ok $false -Error ("Не удалось изменить значки рабочего стола: {0}" -f $_.Exception.Message)
+        return New-VInstallResult -Name $resultName -Ok $false -Error ("Не удалось изменить значки рабочего стола: {0}" -f $_.Exception.Message)
     }
 
     $commonPrograms = [System.Environment]::GetFolderPath('CommonPrograms')
@@ -55,15 +55,15 @@ function Invoke-Shortcuts {
         try {
             Copy-Item -LiteralPath $source -Destination $destination -ErrorAction Stop
             $copied++
-            Write-MinstLog -Message ("Ярлык скопирован на рабочий стол: {0}" -f $shortcutName)
+            Write-VInstallLog -Message ("Ярлык скопирован на рабочий стол: {0}" -f $shortcutName)
         } catch {
-            return New-MinstResult -Name $resultName -Ok $false -Error ("Не удалось скопировать {0}: {1}" -f $shortcutName, $_.Exception.Message)
+            return New-VInstallResult -Name $resultName -Ok $false -Error ("Не удалось скопировать {0}: {1}" -f $shortcutName, $_.Exception.Message)
         }
     }
 
     if ($notFound.Count -gt 0) {
-        Write-MinstLog -Message ("Ярлыки Office не найдены: {0}" -f ($notFound -join ', ')) -Level 'WARN'
+        Write-VInstallLog -Message ("Ярлыки Office не найдены: {0}" -f ($notFound -join ', ')) -Level 'WARN'
     }
 
-    return New-MinstResult -Name ("{0} (скопировано ярлыков: {1})" -f $resultName, $copied) -Ok $true
+    return New-VInstallResult -Name ("{0} (скопировано ярлыков: {1})" -f $resultName, $copied) -Ok $true
 }

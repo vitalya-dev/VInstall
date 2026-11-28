@@ -4,7 +4,7 @@
     Не содержит логики меню и разбора INI.
 #>
 
-function New-MinstResult {
+function New-VInstallResult {
     param(
         [Parameter(Mandatory = $true)]
         [string]$Name,
@@ -27,7 +27,7 @@ function New-MinstResult {
     }
 }
 
-function Invoke-MinstProcess {
+function Invoke-VInstallProcess {
     <#
         Запускает файл с аргументами, ждёт завершения и возвращает результат.
         Ждём только сам процесс через WaitForExit(): Start-Process -Wait также ждёт
@@ -66,8 +66,8 @@ function Invoke-MinstProcess {
 
     if (-not (Test-Path -LiteralPath $resolvedFilePath -PathType Leaf)) {
         $message = "Файл не найден: $FilePath"
-        Write-MinstLog -Message $message -Level 'ERROR' -LogFile $LogFile
-        return New-MinstResult -Name $DisplayName -Ok $false -Error $message
+        Write-VInstallLog -Message $message -Level 'ERROR' -LogFile $LogFile
+        return New-VInstallResult -Name $DisplayName -Ok $false -Error $message
     }
 
     if ([string]::IsNullOrWhiteSpace($WorkingDirectory) -or
@@ -75,7 +75,7 @@ function Invoke-MinstProcess {
         $WorkingDirectory = Split-Path -Parent $resolvedFilePath
     }
 
-    Write-MinstLog -Message ("Запуск: {0}; файл: {1}; аргументы: {2}" -f $DisplayName, $resolvedFilePath, $Arguments) -LogFile $LogFile
+    Write-VInstallLog -Message ("Запуск: {0}; файл: {1}; аргументы: {2}" -f $DisplayName, $resolvedFilePath, $Arguments) -LogFile $LogFile
     Write-Host ("[ЗАПУСК] {0}" -f $DisplayName) -ForegroundColor Cyan
     if (-not [string]::IsNullOrWhiteSpace($Arguments)) {
         Write-Host ("          Аргументы: {0}" -f $Arguments)
@@ -100,18 +100,18 @@ function Invoke-MinstProcess {
         $exitCode = $process.ExitCode
         $duration = (Get-Date) - $startedAt
 
-        Write-MinstLog -Message ("Завершено: {0}; код: {1}; длительность: {2}" -f $DisplayName, $exitCode, $duration.ToString('hh\:mm\:ss')) -LogFile $LogFile
+        Write-VInstallLog -Message ("Завершено: {0}; код: {1}; длительность: {2}" -f $DisplayName, $exitCode, $duration.ToString('hh\:mm\:ss')) -LogFile $LogFile
 
-        return New-MinstResult -Name $DisplayName -Ok $true -ExitCode $exitCode -Duration $duration -RebootHint ($exitCode -eq 3010 -or $exitCode -eq 1641)
+        return New-VInstallResult -Name $DisplayName -Ok $true -ExitCode $exitCode -Duration $duration -RebootHint ($exitCode -eq 3010 -or $exitCode -eq 1641)
     } catch {
         $duration = (Get-Date) - $startedAt
         $message = $_.Exception.Message
-        Write-MinstLog -Message ("Ошибка запуска {0}: {1}" -f $DisplayName, $message) -Level 'ERROR' -LogFile $LogFile
-        return New-MinstResult -Name $DisplayName -Ok $false -Error $message -Duration $duration
+        Write-VInstallLog -Message ("Ошибка запуска {0}: {1}" -f $DisplayName, $message) -Level 'ERROR' -LogFile $LogFile
+        return New-VInstallResult -Name $DisplayName -Ok $false -Error $message -Duration $duration
     }
 }
 
-function Start-MinstProcessBackground {
+function Start-VInstallProcessBackground {
     <#
         Запускает процесс и сразу возвращает управление.
         Код завершения не отслеживается: пользователь явно попросил не наблюдать за установкой.
@@ -148,8 +148,8 @@ function Start-MinstProcessBackground {
 
     if (-not (Test-Path -LiteralPath $resolvedFilePath -PathType Leaf)) {
         $message = "Файл не найден: $FilePath"
-        Write-MinstLog -Message $message -Level 'ERROR' -LogFile $LogFile
-        return New-MinstResult -Name $DisplayName -Ok $false -Error $message
+        Write-VInstallLog -Message $message -Level 'ERROR' -LogFile $LogFile
+        return New-VInstallResult -Name $DisplayName -Ok $false -Error $message
     }
 
     if ([string]::IsNullOrWhiteSpace($WorkingDirectory) -or
@@ -172,19 +172,19 @@ function Start-MinstProcessBackground {
 
         $process = Start-Process @startParams
 
-        Write-MinstLog -Message ("Запущен в фоне без ожидания: {0}; PID: {1}; файл: {2}; аргументы: {3}" -f $DisplayName, $process.Id, $resolvedFilePath, $Arguments) -LogFile $LogFile
+        Write-VInstallLog -Message ("Запущен в фоне без ожидания: {0}; PID: {1}; файл: {2}; аргументы: {3}" -f $DisplayName, $process.Id, $resolvedFilePath, $Arguments) -LogFile $LogFile
         Write-Host ("[ЗАПУСК] {0}. Установка идёт в фоне, можно пользоваться меню." -f $DisplayName) -ForegroundColor Cyan
 
         return $null
     } catch {
         $duration = (Get-Date) - $startedAt
         $message = $_.Exception.Message
-        Write-MinstLog -Message ("Ошибка запуска {0}: {1}" -f $DisplayName, $message) -Level 'ERROR' -LogFile $LogFile
-        return New-MinstResult -Name $DisplayName -Ok $false -Error $message -Duration $duration
+        Write-VInstallLog -Message ("Ошибка запуска {0}: {1}" -f $DisplayName, $message) -Level 'ERROR' -LogFile $LogFile
+        return New-VInstallResult -Name $DisplayName -Ok $false -Error $message -Duration $duration
     }
 }
 
-function Show-MinstResult {
+function Show-VInstallResult {
     param(
         [Parameter(Mandatory = $true)]
         $Result

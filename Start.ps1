@@ -1,6 +1,6 @@
 ﻿<#
     Start.ps1
-    Единая точка входа Minstall-tui.
+    Единая точка входа VInstall.
     Определяет корень проекта, готовит каталоги, подключает скрипты и запускает меню.
 #>
 
@@ -11,7 +11,7 @@ param(
 
 $ErrorActionPreference = 'Stop'
 
-function Test-MinstAdministrator {
+function Test-VInstallAdministrator {
     try {
         $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
         $principal = [Security.Principal.WindowsPrincipal]::new($identity)
@@ -26,7 +26,7 @@ if ([string]::IsNullOrWhiteSpace($script:ProjectRoot)) {
     $script:ProjectRoot = Split-Path -Parent $MyInvocation.MyCommand.Definition
 }
 
-if (-not $NoElevate -and -not (Test-MinstAdministrator)) {
+if (-not $NoElevate -and -not (Test-VInstallAdministrator)) {
     Write-Host 'Требуются права администратора. Запрашиваю перезапуск...'
     try {
         $arguments = '-NoProfile -ExecutionPolicy Bypass -File "{0}"' -f $PSCommandPath
@@ -56,7 +56,7 @@ $script:ScriptsDir = Join-Path $script:ProjectRoot 'scripts'
 $script:LogDir = Join-Path $script:ProjectRoot 'logs'
 $script:TempDir = Join-Path $script:ProjectRoot 'temp'
 
-function Write-MinstLog {
+function Write-VInstallLog {
     param(
         [Parameter(Mandatory = $true)]
         [string]$Message,
@@ -91,7 +91,7 @@ foreach ($directory in @($script:LogDir, $script:TempDir)) {
     }
 }
 
-$script:LogFile = Join-Path $script:LogDir ('minstall_{0}.log' -f (Get-Date -Format 'yyyy-MM-dd'))
+$script:LogFile = Join-Path $script:LogDir ('vinstall_{0}.log' -f (Get-Date -Format 'yyyy-MM-dd'))
 
 try {
     Set-Location -LiteralPath $script:ProjectRoot
@@ -128,14 +128,14 @@ try {
         . $scriptPath
     }
 
-    Write-MinstLog -Message ("Старт Minstall-tui. Корень: {0}; PowerShell: {1}; Админ: {2}" -f $script:ProjectRoot, $PSVersionTable.PSVersion, (Test-MinstAdministrator))
+    Write-VInstallLog -Message ("Старт VInstall. Корень: {0}; PowerShell: {1}; Админ: {2}" -f $script:ProjectRoot, $PSVersionTable.PSVersion, (Test-VInstallAdministrator))
 
     Show-MainMenu
 
-    Write-MinstLog -Message 'Выход из Minstall-tui.'
+    Write-VInstallLog -Message 'Выход из VInstall.'
 } catch {
     $message = $_.Exception.Message
-    Write-MinstLog -Message ("Критическая ошибка: {0}" -f $message) -Level 'ERROR'
+    Write-VInstallLog -Message ("Критическая ошибка: {0}" -f $message) -Level 'ERROR'
     Write-Host ''
     Write-Host ("[КРИТИЧЕСКАЯ ОШИБКА] {0}" -f $message) -ForegroundColor Red
     if ($script:LogFile) {

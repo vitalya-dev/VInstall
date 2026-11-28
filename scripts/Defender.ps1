@@ -9,9 +9,9 @@ function Invoke-DefenderSettings {
 
     try {
         Start-Process -FilePath 'windowsdefender://threat' -ErrorAction Stop
-        Write-MinstLog -Message 'Открыт раздел Защитника Windows: windowsdefender://threat'
-        return New-MinstResult -Name $resultName -Ok $true
+        Write-VInstallLog -Message 'Открыт раздел Защитника Windows: windowsdefender://threat'
+        return New-VInstallResult -Name $resultName -Ok $true
     } catch {
-        return New-MinstResult -Name $resultName -Ok $false -Error $_.Exception.Message
+        return New-VInstallResult -Name $resultName -Ok $false -Error $_.Exception.Message
     }
 }

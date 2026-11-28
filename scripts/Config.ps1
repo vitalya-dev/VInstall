@@ -4,7 +4,7 @@
     Скрипт только читает INI и возвращает данные. Установщики здесь не запускаются.
 #>
 
-function Read-MinstIniText {
+function Read-VInstallIniText {
     param(
         [Parameter(Mandatory = $true)]
         [string]$Path
@@ -40,7 +40,7 @@ function Read-MinstIniText {
     }
 }
 
-function Read-MinstIni {
+function Read-VInstallIni {
     [CmdletBinding()]
     param(
         [Parameter(Mandatory = $true)]
@@ -51,7 +51,7 @@ function Read-MinstIni {
         throw "Файл INI не найден: $Path"
     }
 
-    $text = Read-MinstIniText -Path $Path
+    $text = Read-VInstallIniText -Path $Path
     $rawEntries = New-Object System.Collections.ArrayList
     $current = $null
 
@@ -106,7 +106,7 @@ function Read-MinstIni {
     return @($result)
 }
 
-function Resolve-MinstPatchPath {
+function Resolve-VInstallPatchPath {
     param(
         [string]$Patch,
         [Parameter(Mandatory = $true)]
@@ -132,7 +132,7 @@ function Resolve-MinstPatchPath {
     }
 }
 
-function Get-MinstMatches {
+function Get-VInstallMatches {
     <#
         Ищет все записи INI, относящиеся к указанному EXE.
         Сопоставление — по имени файла из Patch и по разрешённому пути (без учёта регистра).
@@ -173,7 +173,7 @@ function Get-MinstMatches {
 
         $pathMatches = $false
         if (-not $fileMatches) {
-            $resolvedPatch = Resolve-MinstPatchPath -Patch $entry.Patch -ProjectRoot $ProjectRoot
+            $resolvedPatch = Resolve-VInstallPatchPath -Patch $entry.Patch -ProjectRoot $ProjectRoot
             if (-not [string]::IsNullOrWhiteSpace($resolvedPatch)) {
                 $pathMatches = [string]::Equals($resolvedPatch, $normalizedExePath, [System.StringComparison]::OrdinalIgnoreCase)
             }
@@ -220,7 +220,7 @@ function Get-MinstMatches {
     }
 }
 
-function Get-MinstDisplayName {
+function Get-VInstallDisplayName {
     param(
         [Parameter(Mandatory = $true)]
         $Match

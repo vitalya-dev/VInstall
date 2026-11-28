@@ -8,7 +8,7 @@ function Invoke-AutoSetupPrograms {
     $items = @(Get-ProgramItems)
 
     if ($items.Count -eq 0) {
-        return New-MinstResult -Name 'Программы из software' -Ok $true -Skipped $true
+        return New-VInstallResult -Name 'Программы из software' -Ok $true -Skipped $true
     }
 
     $launched = 0
@@ -20,13 +20,13 @@ function Invoke-AutoSetupPrograms {
         switch ($item.Match.Status) {
             'Found' {
                 $entry = $item.Match.Entries | Where-Object { -not [string]::IsNullOrWhiteSpace($_.Key) } | Select-Object -First 1
-                $result = Invoke-MinstProcess `
+                $result = Invoke-VInstallProcess `
                     -FilePath $item.Exe.FullName `
                     -Arguments $entry.Key `
                     -WorkingDirectory (Split-Path -Parent $item.Exe.FullName) `
                     -DisplayName $entry.Name
 
-                Show-MinstResult -Result $result
+                Show-VInstallResult -Result $result
 
                 if ($result.Ok) {
                     $launched++
@@ -40,12 +40,12 @@ function Invoke-AutoSetupPrograms {
             }
             'Ambiguous' {
                 Write-Host ("[ПРОПУЩЕНО] {0}: несколько разных ключей в minst.ini." -f $item.DisplayName) -ForegroundColor Yellow
-                Write-MinstLog -Message ("Авторежим: пропуск {0} (неоднозначные ключи)" -f $item.Exe.Name) -Level 'WARN'
+                Write-VInstallLog -Message ("Авторежим: пропуск {0} (неоднозначные ключи)" -f $item.Exe.Name) -Level 'WARN'
                 $skipped++
             }
             default {
                 Write-Host ("[ПРОПУЩЕНО] {0}: тихий ключ не найден." -f $item.DisplayName) -ForegroundColor Yellow
-                Write-MinstLog -Message ("Авторежим: пропуск {0} (ключ не найден)" -f $item.Exe.Name) -Level 'WARN'
+                Write-VInstallLog -Message ("Авторежим: пропуск {0} (ключ не найден)" -f $item.Exe.Name) -Level 'WARN'
                 $skipped++
             }
         }
@@ -56,13 +56,13 @@ function Invoke-AutoSetupPrograms {
     $resultName = "Программы из software (запущено: $launched, пропущено: $skipped, ошибок запуска: $launchErrors)"
 
     if ($launchErrors -gt 0) {
-        return New-MinstResult -Name $resultName -Ok $false -Error "Не удалось запустить установщиков: $launchErrors" -RebootHint $rebootNeeded
+        return New-VInstallResult -Name $resultName -Ok $false -Error "Не удалось запустить установщиков: $launchErrors" -RebootHint $rebootNeeded
     }
 
-    return New-MinstResult -Name $resultName -Ok $true -RebootHint $rebootNeeded
+    return New-VInstallResult -Name $resultName -Ok $true -RebootHint $rebootNeeded
 }
 
-function Test-MinstOfficeInstalled {
+function Test-VInstallOfficeInstalled {
     <#
         Простая проверка, что Office установлен: запись в реестре или WINWORD.EXE
         в стандартных папках. Ничего не запускает и не меняет.
@@ -109,7 +109,7 @@ function Test-MinstOfficeInstalled {
     return $false
 }
 
-function Wait-MinstOfficeInstalled {
+function Wait-VInstallOfficeInstalled {
     <#
         Ждёт, пока Office появится в системе.
         Нужно для авторежима: Setup.exe запущен в фоне и мог ещё не завершиться.
@@ -119,7 +119,7 @@ function Wait-MinstOfficeInstalled {
         [int]$IntervalSeconds = 10
     )
 
-    if (Test-MinstOfficeInstalled) {
+    if (Test-VInstallOfficeInstalled) {
         return $true
     }
 
@@ -134,7 +134,7 @@ function Wait-MinstOfficeInstalled {
         $sleepSeconds = [int][Math]::Min($IntervalSeconds, [Math]::Max(1, $remaining))
         Start-Sleep -Seconds $sleepSeconds
 
-        if (Test-MinstOfficeInstalled) {
+        if (Test-VInstallOfficeInstalled) {
             Write-Host '  Office найден.' -ForegroundColor Green
             return $true
         }
@@ -143,7 +143,7 @@ function Wait-MinstOfficeInstalled {
     return $false
 }
 
-function Test-MinstInternetConnection {
+function Test-VInstallInternetConnection {
     <#
         Быстрая проверка доступа в сеть. Только проверка, без загрузок.
     #>
@@ -167,7 +167,7 @@ function Test-MinstInternetConnection {
     return $false
 }
 
-function Wait-MinstInternetConnection {
+function Wait-VInstallInternetConnection {
     <#
         Ждёт появления сети, если сразу интернета нет.
         Ограничено по времени, чтобы авторежим не висел бесконечно.
@@ -177,7 +177,7 @@ function Wait-MinstInternetConnection {
         [int]$IntervalSeconds = 5
     )
 
-    if (Test-MinstInternetConnection) {
+    if (Test-VInstallInternetConnection) {
         return $true
     }
 
@@ -192,7 +192,7 @@ function Wait-MinstInternetConnection {
         $sleepSeconds = [int][Math]::Min($IntervalSeconds, [Math]::Max(1, $remaining))
         Start-Sleep -Seconds $sleepSeconds
 
-        if (Test-MinstInternetConnection) {
+        if (Test-VInstallInternetConnection) {
             Write-Host '  Интернет появился.' -ForegroundColor Green
             return $true
         }
@@ -206,25 +206,25 @@ function Invoke-AutoSetupActivationStage {
         Перед активацией ждём Office и интернет.
         Отсутствие Office не отменяет активацию: это значит, что установка ещё идёт.
     #>
-    $officeOk = Wait-MinstOfficeInstalled -MaxSeconds 600 -IntervalSeconds 10
+    $officeOk = Wait-VInstallOfficeInstalled -MaxSeconds 600 -IntervalSeconds 10
 
     if ($officeOk) {
         Write-Host '  Office: найден' -ForegroundColor DarkGray
     } else {
         Write-Host '[ВНИМАНИЕ] Office не найден после ожидания 10 минут. Активацию запускаем всё равно.' -ForegroundColor Yellow
-        Write-MinstLog -Message 'Авторежим: Office не найден после ожидания 10 минут; активация запускается всё равно.' -Level 'WARN'
+        Write-VInstallLog -Message 'Авторежим: Office не найден после ожидания 10 минут; активация запускается всё равно.' -Level 'WARN'
     }
 
-    $internetOk = Wait-MinstInternetConnection -MaxSeconds 300 -IntervalSeconds 5
+    $internetOk = Wait-VInstallInternetConnection -MaxSeconds 300 -IntervalSeconds 5
 
     if (-not $internetOk) {
         Write-Host '[ВНИМАНИЕ] Интернет недоступен после ожидания 5 минут. Запускаем активацию всё равно.' -ForegroundColor Yellow
-        Write-MinstLog -Message 'Авторежим: интернет недоступен после ожидания 5 минут; активация запускается всё равно.' -Level 'WARN'
+        Write-VInstallLog -Message 'Авторежим: интернет недоступен после ожидания 5 минут; активация запускается всё равно.' -Level 'WARN'
     } else {
         Write-Host '  Интернет: доступен' -ForegroundColor DarkGray
     }
 
-    Write-MinstLog -Message 'Авторежим: ожидание перед активацией завершено, запускаю MAS.'
+    Write-VInstallLog -Message 'Авторежим: ожидание перед активацией завершено, запускаю MAS.'
     return Invoke-Activation -Mode Run
 }
 
@@ -254,45 +254,45 @@ function Invoke-AutoSetup {
         [pscustomobject]@{ Number = 7; Title = 'Ярлыки и значки'; Action = { Invoke-Shortcuts }; BackgroundLaunch = $false }
     )
 
-    Write-MinstLog -Message 'Старт автоматического режима (все этапы)'
+    Write-VInstallLog -Message 'Старт автоматического режима (все этапы)'
 
     $completed = 0
     foreach ($stage in $stages) {
         Write-Host ''
         Write-Host ("--- Этап {0}: {1} ---" -f $stage.Number, $stage.Title) -ForegroundColor Cyan
-        Write-MinstLog -Message ("Авторежим: этап {0} — {1}" -f $stage.Number, $stage.Title)
+        Write-VInstallLog -Message ("Авторежим: этап {0} — {1}" -f $stage.Number, $stage.Title)
 
         $stageResult = & $stage.Action
 
         if ($null -eq $stageResult -and $stage.BackgroundLaunch) {
             # Успешный фоновый запуск не возвращает результат — это не ошибка этапа.
-            Write-MinstLog -Message ("Авторежим: этап {0} запущен в фоне, ожидание результата не требуется" -f $stage.Title)
+            Write-VInstallLog -Message ("Авторежим: этап {0} запущен в фоне, ожидание результата не требуется" -f $stage.Title)
             $completed++
             continue
         }
 
         if ($null -eq $stageResult) {
-            $stageResult = New-MinstResult -Name $stage.Title -Ok $false -Error 'Этап не вернул результат'
+            $stageResult = New-VInstallResult -Name $stage.Title -Ok $false -Error 'Этап не вернул результат'
         }
 
-        Show-MinstResult -Result $stageResult
+        Show-VInstallResult -Result $stageResult
 
         if (-not $stageResult.Ok) {
             Write-Host '[ВНИМАНИЕ] Этап завершился с ошибкой, продолжаю выполнение сценария.' -ForegroundColor Yellow
-            Write-MinstLog -Message ("Авторежим: ошибка на этапе {0}, продолжаю" -f $stage.Title) -Level 'WARN'
+            Write-VInstallLog -Message ("Авторежим: ошибка на этапе {0}, продолжаю" -f $stage.Title) -Level 'WARN'
         }
 
         if ($stageResult.RebootHint) {
             Write-Host ''
             Write-Host '[ВНИМАНИЕ] Установщик сообщил, что требуется перезагрузка.' -ForegroundColor Yellow
             Write-Host 'Автоматический режим остановлен, чтобы не продолжать без перезагрузки.' -ForegroundColor Yellow
-            Write-MinstLog -Message ("Авторежим остановлен: требуется перезагрузка после этапа {0}" -f $stage.Title) -Level 'WARN'
-            return New-MinstResult -Name 'Автоматический режим' -Ok $true -RebootHint $true
+            Write-VInstallLog -Message ("Авторежим остановлен: требуется перезагрузка после этапа {0}" -f $stage.Title) -Level 'WARN'
+            return New-VInstallResult -Name 'Автоматический режим' -Ok $true -RebootHint $true
         }
 
         $completed++
     }
 
-    Write-MinstLog -Message ("Авторежим завершён. Выполнено этапов: {0}" -f $completed)
-    return New-MinstResult -Name ("Автоматический режим завершён (выполнено этапов: {0})" -f $completed) -Ok $true
+    Write-VInstallLog -Message ("Авторежим завершён. Выполнено этапов: {0}" -f $completed)
+    return New-VInstallResult -Name ("Автоматический режим завершён (выполнено этапов: {0})" -f $completed) -Ok $true
 }

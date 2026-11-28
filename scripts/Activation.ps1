@@ -28,7 +28,7 @@ function Find-MasAioScript {
     return $null
 }
 
-function Save-MinstDownload {
+function Save-VInstallDownload {
     param(
         [Parameter(Mandatory = $true)]
         [string]$Url,
@@ -46,7 +46,7 @@ function Save-MinstDownload {
     }
 
     Write-Host ("Загрузка: {0}" -f $Url)
-    Write-MinstLog -Message ("Загрузка: {0} -> {1}" -f $Url, $Destination)
+    Write-VInstallLog -Message ("Загрузка: {0} -> {1}" -f $Url, $Destination)
 
     try {
         if (Get-Command Invoke-WebRequest -ErrorAction SilentlyContinue) {
@@ -78,7 +78,7 @@ function Update-MasFromInternet {
         if (Test-Path -LiteralPath $extractDir) { Remove-Item -LiteralPath $extractDir -Recurse -Force -ErrorAction SilentlyContinue }
         if (Test-Path -LiteralPath $tempZip) { Remove-Item -LiteralPath $tempZip -Force -ErrorAction SilentlyContinue }
 
-        Save-MinstDownload -Url $url -Destination $tempZip
+        Save-VInstallDownload -Url $url -Destination $tempZip
 
         New-Item -ItemType Directory -Path $extractDir -Force | Out-Null
         try {
@@ -86,7 +86,7 @@ function Update-MasFromInternet {
         } catch {
             $sevenZip = Join-Path $masDir '7z.exe'
             if (Test-Path -LiteralPath $sevenZip -PathType Leaf) {
-                $extractResult = Invoke-MinstProcess -FilePath $sevenZip -Arguments ("x `"{0}`" -o`"{1}`" -y" -f $tempZip, $extractDir) -WorkingDirectory $masDir -DisplayName 'Распаковка MAS (обновление)'
+                $extractResult = Invoke-VInstallProcess -FilePath $sevenZip -Arguments ("x `"{0}`" -o`"{1}`" -y" -f $tempZip, $extractDir) -WorkingDirectory $masDir -DisplayName 'Распаковка MAS (обновление)'
                 if (-not $extractResult.Ok -or $extractResult.ExitCode -ne 0) { throw 'Не удалось распаковать архив MAS' }
             } else {
                 throw "Не удалось распаковать архив: $($_.Exception.Message)"
@@ -114,14 +114,14 @@ function Update-MasFromInternet {
 
         $masScript = Find-MasAioScript -MasDir $masDir
         if ($null -eq $masScript) {
-            return New-MinstResult -Name 'Обновление MAS' -Ok $false -Error 'Загрузка завершена, но MAS_AIO.cmd не найден'
+            return New-VInstallResult -Name 'Обновление MAS' -Ok $false -Error 'Загрузка завершена, но MAS_AIO.cmd не найден'
         }
 
-        Write-MinstLog -Message "MAS обновлён из интернета: $masScript"
-        return New-MinstResult -Name 'Обновление MAS' -Ok $true
+        Write-VInstallLog -Message "MAS обновлён из интернета: $masScript"
+        return New-VInstallResult -Name 'Обновление MAS' -Ok $true
     } catch {
-        Write-MinstLog -Message ("Ошибка обновления MAS: {0}" -f $_.Exception.Message) -Level 'ERROR'
-        return New-MinstResult -Name 'Обновление MAS' -Ok $false -Error $_.Exception.Message
+        Write-VInstallLog -Message ("Ошибка обновления MAS: {0}" -f $_.Exception.Message) -Level 'ERROR'
+        return New-VInstallResult -Name 'Обновление MAS' -Ok $false -Error $_.Exception.Message
     } finally {
         Remove-Item -LiteralPath $tempZip -Force -ErrorAction SilentlyContinue
         if (Test-Path -LiteralPath $extractDir) { Remove-Item -LiteralPath $extractDir -Recurse -Force -ErrorAction SilentlyContinue }
@@ -134,10 +134,10 @@ function Restore-MasFromLocalArchive {
     $sevenZip = Join-Path $masDir '7z.exe'
 
     if (-not (Test-Path -LiteralPath $zipPath -PathType Leaf)) {
-        return New-MinstResult -Name 'Восстановление MAS' -Ok $false -Error "Архив не найден: $zipPath"
+        return New-VInstallResult -Name 'Восстановление MAS' -Ok $false -Error "Архив не найден: $zipPath"
     }
     if (-not (Test-Path -LiteralPath $sevenZip -PathType Leaf)) {
-        return New-MinstResult -Name 'Восстановление MAS' -Ok $false -Error "7z.exe не найден: $sevenZip"
+        return New-VInstallResult -Name 'Восстановление MAS' -Ok $false -Error "7z.exe не найден: $sevenZip"
     }
 
     $targetMas = Join-Path $masDir 'MAS'
@@ -146,23 +146,23 @@ function Restore-MasFromLocalArchive {
     }
 
     Write-Host 'Распаковка локального архива MAS...'
-    $extractResult = Invoke-MinstProcess `
+    $extractResult = Invoke-VInstallProcess `
         -FilePath $sevenZip `
         -Arguments ("x `"{0}`" -o`"{1}`" -p1 -y" -f $zipPath, $masDir) `
         -WorkingDirectory $masDir `
         -DisplayName 'Распаковка MAS'
 
     if (-not $extractResult.Ok -or $extractResult.ExitCode -ne 0) {
-        return New-MinstResult -Name 'Восстановление MAS' -Ok $false -Error 'Не удалось распаковать архив MAS'
+        return New-VInstallResult -Name 'Восстановление MAS' -Ok $false -Error 'Не удалось распаковать архив MAS'
     }
 
     $masScript = Find-MasAioScript -MasDir $masDir
     if ($null -eq $masScript) {
-        return New-MinstResult -Name 'Восстановление MAS' -Ok $false -Error 'После распаковки MAS_AIO.cmd не найден'
+        return New-VInstallResult -Name 'Восстановление MAS' -Ok $false -Error 'После распаковки MAS_AIO.cmd не найден'
     }
 
-    Write-MinstLog -Message "MAS восстановлен из локального архива: $masScript"
-    return New-MinstResult -Name 'Восстановление MAS' -Ok $true
+    Write-VInstallLog -Message "MAS восстановлен из локального архива: $masScript"
+    return New-VInstallResult -Name 'Восстановление MAS' -Ok $true
 }
 
 function Invoke-Activation {
@@ -191,20 +191,20 @@ function Invoke-Activation {
         Write-Host '  0. Назад'
         Write-Host ''
 
-        $choice = Read-MinstChoice -Prompt 'Выбери действие' -MaxIndex 3
-        if ($null -eq $choice) { return New-MinstResult -Name 'Microsoft Activation Scripts' -Ok $true -Skipped $true }
+        $choice = Read-VInstallChoice -Prompt 'Выбери действие' -MaxIndex 3
+        if ($null -eq $choice) { return New-VInstallResult -Name 'Microsoft Activation Scripts' -Ok $true -Skipped $true }
         switch ($choice.Trim()) {
             '2' {
                 $r = Restore-MasFromLocalArchive
-                Show-MinstResult -Result $r
+                Show-VInstallResult -Result $r
                 return $r
             }
             '3' {
                 $r = Update-MasFromInternet
-                Show-MinstResult -Result $r
+                Show-VInstallResult -Result $r
                 return $r
             }
-            '0' { return New-MinstResult -Name 'Microsoft Activation Scripts' -Ok $true -Skipped $true }
+            '0' { return New-VInstallResult -Name 'Microsoft Activation Scripts' -Ok $true -Skipped $true }
             default { } # 1 or anything else - run
         }
     }
@@ -214,19 +214,19 @@ function Invoke-Activation {
         if (Test-Path -LiteralPath $zipPath -PathType Leaf) {
             Write-Host 'MAS_AIO.cmd не найден, пробую распаковать локальный архив...' -ForegroundColor Yellow
             $r = Restore-MasFromLocalArchive
-            Show-MinstResult -Result $r
+            Show-VInstallResult -Result $r
             if ($r.Ok) { $masScript = Find-MasAioScript -MasDir $masDir }
         }
     }
 
     if ($null -eq $masScript) {
-        return New-MinstResult -Name 'Microsoft Activation Scripts' -Ok $false -Error "MAS_AIO.cmd не найден. Используй пункт восстановления/загрузки в меню MAS."
+        return New-VInstallResult -Name 'Microsoft Activation Scripts' -Ok $false -Error "MAS_AIO.cmd не найден. Используй пункт восстановления/загрузки в меню MAS."
     }
 
     Write-Host ("MAS: {0}" -f $masScript)
     $arguments = '/c "{0}" /Z-WindowsESUOffice' -f $masScript
 
-    return Start-MinstProcessBackground `
+    return Start-VInstallProcessBackground `
         -FilePath $env:ComSpec `
         -Arguments $arguments `
         -WorkingDirectory (Split-Path -Parent $masScript) `

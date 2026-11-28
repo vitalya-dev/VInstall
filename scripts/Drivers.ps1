@@ -8,7 +8,7 @@ function Invoke-DriverInstall {
     $sdiDir = Join-Path $script:ProjectRoot 'integrations\SDI'
 
     if (-not (Test-Path -LiteralPath $sdiDir -PathType Container)) {
-        return New-MinstResult -Name 'Snappy Driver Installer' -Ok $false -Error "Каталог не найден: $sdiDir"
+        return New-VInstallResult -Name 'Snappy Driver Installer' -Ok $false -Error "Каталог не найден: $sdiDir"
     }
 
     $sdiExe = $null
@@ -21,11 +21,11 @@ function Invoke-DriverInstall {
     }
 
     if ($null -eq $sdiExe) {
-        return New-MinstResult -Name 'Snappy Driver Installer' -Ok $false -Error "SDI EXE не найден в $sdiDir"
+        return New-VInstallResult -Name 'Snappy Driver Installer' -Ok $false -Error "SDI EXE не найден в $sdiDir"
     }
 
     Write-Host ("SDI: {0}" -f $sdiExe.FullName)
-    return Start-MinstProcessBackground `
+    return Start-VInstallProcessBackground `
         -FilePath $sdiExe.FullName `
         -Arguments '-autoinstall' `
         -WorkingDirectory $sdiDir `
