@@ -1,6 +1,7 @@
 ﻿<#
     Office.ps1
     Запуск установщика Microsoft Office из integrations/Office/.
+    Запускается в фоне без ожидания и без наблюдения за процессом.
 #>
 
 function Invoke-OfficeInstall {
@@ -19,8 +20,7 @@ function Invoke-OfficeInstall {
 
     $setup = $setups[0]
     Write-Host ("Office Setup: {0}" -f $setup.FullName)
-
-    return Invoke-MinstProcess `
+    return Start-MinstProcessBackground `
         -FilePath $setup.FullName `
         -Arguments '' `
         -WorkingDirectory $setup.DirectoryName `

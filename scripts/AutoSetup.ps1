@@ -62,6 +62,172 @@ function Invoke-AutoSetupPrograms {
     return New-MinstResult -Name $resultName -Ok $true -RebootHint $rebootNeeded
 }
 
+function Test-MinstOfficeInstalled {
+    <#
+        Простая проверка, что Office установлен: запись в реестре или WINWORD.EXE
+        в стандартных папках. Ничего не запускает и не меняет.
+    #>
+    $needles = @('Microsoft Office', 'Office 2021', 'Office 2019', 'Office 2016', 'Microsoft 365')
+    $uninstallPaths = @(
+        'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*',
+        'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*',
+        'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*'
+    )
+
+    foreach ($path in $uninstallPaths) {
+        try {
+            foreach ($app in @(Get-ItemProperty -Path $path -ErrorAction SilentlyContinue)) {
+                $name = [string]$app.DisplayName
+                if ([string]::IsNullOrWhiteSpace($name)) { continue }
+                foreach ($needle in $needles) {
+                    if ($name.IndexOf($needle, [System.StringComparison]::OrdinalIgnoreCase) -ge 0) {
+                        return $true
+                    }
+                }
+            }
+        } catch {
+            # Раздел реестра может отсутствовать — проверяем дальше.
+        }
+    }
+
+    $roots = @()
+    if (-not [string]::IsNullOrWhiteSpace($env:ProgramFiles)) {
+        $roots += (Join-Path $env:ProgramFiles 'Microsoft Office\root\Office16')
+        $roots += (Join-Path $env:ProgramFiles 'Microsoft Office\Office16')
+    }
+    if (-not [string]::IsNullOrWhiteSpace(${env:ProgramFiles(x86)})) {
+        $roots += (Join-Path ${env:ProgramFiles(x86)} 'Microsoft Office\root\Office16')
+        $roots += (Join-Path ${env:ProgramFiles(x86)} 'Microsoft Office\Office16')
+    }
+
+    foreach ($root in $roots) {
+        if (Test-Path -LiteralPath (Join-Path $root 'WINWORD.EXE') -PathType Leaf) {
+            return $true
+        }
+    }
+
+    return $false
+}
+
+function Wait-MinstOfficeInstalled {
+    <#
+        Ждёт, пока Office появится в системе.
+        Нужно для авторежима: Setup.exe запущен в фоне и мог ещё не завершиться.
+    #>
+    param(
+        [int]$MaxSeconds = 600,
+        [int]$IntervalSeconds = 10
+    )
+
+    if (Test-MinstOfficeInstalled) {
+        return $true
+    }
+
+    Write-Host '  Office ещё не найден. Жду окончания установки...' -ForegroundColor Yellow
+
+    $deadline = (Get-Date).AddSeconds($MaxSeconds)
+    while ((Get-Date) -lt $deadline) {
+        $remaining = [int](($deadline - (Get-Date)).TotalSeconds)
+        if ($remaining -le 0) { break }
+
+        Write-Host ("  Ожидание Office: осталось {0} сек." -f $remaining) -ForegroundColor DarkYellow
+        $sleepSeconds = [int][Math]::Min($IntervalSeconds, [Math]::Max(1, $remaining))
+        Start-Sleep -Seconds $sleepSeconds
+
+        if (Test-MinstOfficeInstalled) {
+            Write-Host '  Office найден.' -ForegroundColor Green
+            return $true
+        }
+    }
+
+    return $false
+}
+
+function Test-MinstInternetConnection {
+    <#
+        Быстрая проверка доступа в сеть. Только проверка, без загрузок.
+    #>
+    try {
+        if (Test-Connection -ComputerName '8.8.8.8' -Count 1 -Quiet -ErrorAction SilentlyContinue) {
+            return $true
+        }
+    } catch {
+        # ICMP может быть запрещён — пробуем DNS.
+    }
+
+    try {
+        $addresses = [System.Net.Dns]::GetHostAddresses('www.microsoft.com')
+        if ($null -ne $addresses -and $addresses.Length -gt 0) {
+            return $true
+        }
+    } catch {
+        # Сети нет.
+    }
+
+    return $false
+}
+
+function Wait-MinstInternetConnection {
+    <#
+        Ждёт появления сети, если сразу интернета нет.
+        Ограничено по времени, чтобы авторежим не висел бесконечно.
+    #>
+    param(
+        [int]$MaxSeconds = 300,
+        [int]$IntervalSeconds = 5
+    )
+
+    if (Test-MinstInternetConnection) {
+        return $true
+    }
+
+    Write-Host '  Интернет недоступен. Жду подключения...' -ForegroundColor Yellow
+
+    $deadline = (Get-Date).AddSeconds($MaxSeconds)
+    while ((Get-Date) -lt $deadline) {
+        $remaining = [int](($deadline - (Get-Date)).TotalSeconds)
+        if ($remaining -le 0) { break }
+
+        Write-Host ("  Ожидание интернета: осталось {0} сек." -f $remaining) -ForegroundColor DarkYellow
+        $sleepSeconds = [int][Math]::Min($IntervalSeconds, [Math]::Max(1, $remaining))
+        Start-Sleep -Seconds $sleepSeconds
+
+        if (Test-MinstInternetConnection) {
+            Write-Host '  Интернет появился.' -ForegroundColor Green
+            return $true
+        }
+    }
+
+    return $false
+}
+
+function Invoke-AutoSetupActivationStage {
+    <#
+        Перед активацией ждём Office и интернет.
+        Отсутствие Office не отменяет активацию: это значит, что установка ещё идёт.
+    #>
+    $officeOk = Wait-MinstOfficeInstalled -MaxSeconds 600 -IntervalSeconds 10
+
+    if ($officeOk) {
+        Write-Host '  Office: найден' -ForegroundColor DarkGray
+    } else {
+        Write-Host '[ВНИМАНИЕ] Office не найден после ожидания 10 минут. Активацию запускаем всё равно.' -ForegroundColor Yellow
+        Write-MinstLog -Message 'Авторежим: Office не найден после ожидания 10 минут; активация запускается всё равно.' -Level 'WARN'
+    }
+
+    $internetOk = Wait-MinstInternetConnection -MaxSeconds 300 -IntervalSeconds 5
+
+    if (-not $internetOk) {
+        Write-Host '[ВНИМАНИЕ] Интернет недоступен после ожидания 5 минут. Запускаем активацию всё равно.' -ForegroundColor Yellow
+        Write-MinstLog -Message 'Авторежим: интернет недоступен после ожидания 5 минут; активация запускается всё равно.' -Level 'WARN'
+    } else {
+        Write-Host '  Интернет: доступен' -ForegroundColor DarkGray
+    }
+
+    Write-MinstLog -Message 'Авторежим: ожидание перед активацией завершено, запускаю MAS.'
+    return Invoke-Activation -Mode Run
+}
+
 function Invoke-AutoSetup {
     Clear-Host
     Write-Host '==================================================='
@@ -74,50 +240,37 @@ function Invoke-AutoSetup {
     Write-Host '  3. Microsoft Office 2021'
     Write-Host '  4. Wi-Fi'
     Write-Host '  5. Win11Debloat'
-    Write-Host '  6. Активация (MAS)'
+    Write-Host '  6. Активация (MAS, после ожидания Office и интернета)'
     Write-Host '  7. Ярлыки и значки'
     Write-Host ''
 
     $stages = @(
-        [pscustomobject]@{ Number = 1; Title = 'Драйверы (SDI)'; Action = { Invoke-DriverInstall } },
-        [pscustomobject]@{ Number = 2; Title = 'Программы из software'; Action = { Invoke-AutoSetupPrograms } },
-        [pscustomobject]@{ Number = 3; Title = 'Microsoft Office 2021'; Action = { Invoke-OfficeInstall } },
-        [pscustomobject]@{ Number = 4; Title = 'Wi-Fi'; Action = { Invoke-WiFiImport } },
-        [pscustomobject]@{ Number = 5; Title = 'Win11Debloat'; Action = { Invoke-Debloat } },
-        [pscustomobject]@{ Number = 6; Title = 'Активация (MAS)'; Action = { Invoke-Activation } },
-        [pscustomobject]@{ Number = 7; Title = 'Ярлыки и значки'; Action = { Invoke-Shortcuts } }
+        [pscustomobject]@{ Number = 1; Title = 'Драйверы (SDI)'; Action = { Invoke-DriverInstall }; BackgroundLaunch = $true },
+        [pscustomobject]@{ Number = 2; Title = 'Программы из software'; Action = { Invoke-AutoSetupPrograms }; BackgroundLaunch = $false },
+        [pscustomobject]@{ Number = 3; Title = 'Microsoft Office 2021'; Action = { Invoke-OfficeInstall }; BackgroundLaunch = $true },
+        [pscustomobject]@{ Number = 4; Title = 'Wi-Fi'; Action = { Invoke-WiFiImport }; BackgroundLaunch = $false },
+        [pscustomobject]@{ Number = 5; Title = 'Win11Debloat'; Action = { Invoke-Debloat -Mode Run }; BackgroundLaunch = $true },
+        [pscustomobject]@{ Number = 6; Title = 'Активация (MAS)'; Action = { Invoke-AutoSetupActivationStage }; BackgroundLaunch = $true },
+        [pscustomobject]@{ Number = 7; Title = 'Ярлыки и значки'; Action = { Invoke-Shortcuts }; BackgroundLaunch = $false }
     )
 
-    $skipInput = Read-MinstInput 'Номера этапов, которые нужно ПРОПУСТИТЬ (через запятую), или Enter — все'
-    $skip = @()
-    if (-not [string]::IsNullOrWhiteSpace($skipInput)) {
-        foreach ($part in ($skipInput -split ',')) {
-            $number = 0
-            if ([int]::TryParse($part.Trim(), [ref]$number)) {
-                $skip += $number
-            }
-        }
-    }
-
-    if (-not (Confirm-MinstAction 'Запустить автоматический режим?')) {
-        return New-MinstResult -Name 'Автоматический режим' -Ok $true -Skipped $true
-    }
-
-    Write-MinstLog -Message 'Старт автоматического режима'
+    Write-MinstLog -Message 'Старт автоматического режима (все этапы)'
 
     $completed = 0
     foreach ($stage in $stages) {
-        if ($skip -contains $stage.Number) {
-            Write-Host ("[ПРОПУЩЕНО] Этап {0}: {1}" -f $stage.Number, $stage.Title) -ForegroundColor Yellow
-            Write-MinstLog -Message ("Авторежим: этап {0} пропущен пользователем" -f $stage.Title) -Level 'WARN'
-            continue
-        }
-
         Write-Host ''
         Write-Host ("--- Этап {0}: {1} ---" -f $stage.Number, $stage.Title) -ForegroundColor Cyan
         Write-MinstLog -Message ("Авторежим: этап {0} — {1}" -f $stage.Number, $stage.Title)
 
         $stageResult = & $stage.Action
+
+        if ($null -eq $stageResult -and $stage.BackgroundLaunch) {
+            # Успешный фоновый запуск не возвращает результат — это не ошибка этапа.
+            Write-MinstLog -Message ("Авторежим: этап {0} запущен в фоне, ожидание результата не требуется" -f $stage.Title)
+            $completed++
+            continue
+        }
+
         if ($null -eq $stageResult) {
             $stageResult = New-MinstResult -Name $stage.Title -Ok $false -Error 'Этап не вернул результат'
         }
@@ -125,10 +278,8 @@ function Invoke-AutoSetup {
         Show-MinstResult -Result $stageResult
 
         if (-not $stageResult.Ok) {
-            if (-not (Confirm-MinstAction 'Этап завершился с ошибкой. Продолжить выполнение сценария?')) {
-                Write-MinstLog -Message ("Авторежим остановлен на этапе: {0}" -f $stage.Title) -Level 'ERROR'
-                return New-MinstResult -Name 'Автоматический режим' -Ok $false -Error ("Остановлен на этапе: {0}" -f $stage.Title)
-            }
+            Write-Host '[ВНИМАНИЕ] Этап завершился с ошибкой, продолжаю выполнение сценария.' -ForegroundColor Yellow
+            Write-MinstLog -Message ("Авторежим: ошибка на этапе {0}, продолжаю" -f $stage.Title) -Level 'WARN'
         }
 
         if ($stageResult.RebootHint) {

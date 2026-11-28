@@ -19,19 +19,92 @@ function Read-MinstInput {
     return [string]$value
 }
 
-function Confirm-MinstAction {
+function Read-MinstKey {
+    <#
+        Читает одну клавишу без ожидания Enter.
+        Возвращает символ, пустую строку для Enter или $null при недоступном вводе.
+        При ошибке чтения клавиши использует Read-Host как запасной вариант.
+    #>
     param(
         [Parameter(Mandatory = $true)]
         [string]$Prompt
     )
 
-    $answer = Read-MinstInput ("{0} (y/N)" -f $Prompt)
-    if ($null -eq $answer) { return $false }
-    return ($answer.Trim() -match '^(y|yes|д|да)$')
+    Write-Host -NoNewline ("{0}: " -f $Prompt)
+    try {
+        $key = [Console]::ReadKey($true)
+    } catch {
+        Write-Host ''
+        return Read-MinstInput -Prompt $Prompt
+    }
+
+    $ch = $key.KeyChar
+    if ($ch -eq "`r" -or $ch -eq "`n") {
+        Write-Host ''
+        return ''
+    }
+
+    if ([char]::IsControl($ch)) {
+        Write-Host ''
+        return ''
+    }
+
+    Write-Host $ch
+    return [string]$ch
 }
 
+function Read-MinstChoice {
+    <#
+        Читает выбор из меню без обязательного Enter.
+        Для однозначных меню достаточно одного нажатия.
+        Если возможны многозначные номера, дочитывает цифры коротким ожиданием.
+    #>
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$Prompt,
+
+        [int]$MaxIndex = 9
+    )
+
+    $first = Read-MinstKey -Prompt $Prompt
+    if ($null -eq $first) { return $null }
+    if ($first -eq '') { return '' }
+
+    if ($MaxIndex -lt 10 -or $first -notmatch '^\d$') {
+        return $first
+    }
+
+    $buffer = $first
+    $deadline = [DateTime]::UtcNow.AddMilliseconds(700)
+    while ([DateTime]::UtcNow -lt $deadline) {
+        try {
+            if ([Console]::KeyAvailable) {
+                $next = [Console]::ReadKey($true)
+                $nch = $next.KeyChar
+                if ($nch -eq "`r" -or $nch -eq "`n") { break }
+                if ($nch -match '^\d$') {
+                    $buffer += [string]$nch
+                    Write-Host -NoNewline $nch
+                    $deadline = [DateTime]::UtcNow.AddMilliseconds(700)
+                    if ($buffer.Length -ge ([string]$MaxIndex).Length) { break }
+                    continue
+                }
+                break
+            }
+        } catch {
+            break
+        }
+        Start-Sleep -Milliseconds 30
+    }
+
+    Write-Host ''
+    return $buffer
+}
+
+# Confirm-MinstAction удалён: подтверждения отключены по решению пользователя.
+
 function Wait-MinstContinue {
-    [void](Read-MinstInput 'Нажмите Enter для возврата в меню')
+    [void](Read-MinstKey 'Нажмите любую клавишу для возврата в меню')
 }
 
 function Invoke-MenuAction {
@@ -43,8 +116,7 @@ function Invoke-MenuAction {
         [scriptblock]$Action
     )
 
-    if (-not (Confirm-MinstAction ("Выполнить: {0}?" -f $Title))) { return }
-
+    Write-MinstLog -Message ("Запуск действия: {0}" -f $Title)
     $result = & $Action
     if ($null -ne $result) {
         Show-MinstResult -Result $result
@@ -128,7 +200,7 @@ function Select-MinstVariant {
     Write-Host '  0. Отмена'
 
     while ($true) {
-        $answer = Read-MinstInput 'Выбери вариант'
+        $answer = Read-MinstChoice -Prompt 'Выбери вариант' -MaxIndex $variants.Count
         if ($null -eq $answer) { return $null }
         if ($answer.Trim() -eq '0') { return $null }
 
@@ -164,13 +236,11 @@ function Invoke-ProgramInstallation {
         }
         'NoKey' {
             Write-Host ''
-            Write-Host '[ВНИМАНИЕ] В minst.ini для этого файла не задан ключ тихой установки.' -ForegroundColor Yellow
-            if (-not (Confirm-MinstAction 'Запустить установщик без аргументов?')) { return }
+            Write-Host '[ВНИМАНИЕ] В minst.ini для этого файла не задан ключ тихой установки. Запуск без аргументов.' -ForegroundColor Yellow
         }
         default {
             Write-Host ''
-            Write-Host '[ВНИМАНИЕ] Запись в minst.ini не найдена. Тихий ключ неизвестен.' -ForegroundColor Yellow
-            if (-not (Confirm-MinstAction 'Запустить установщик без аргументов?')) { return }
+            Write-Host '[ВНИМАНИЕ] Запись в minst.ini не найдена. Тихий ключ неизвестен. Запуск без аргументов.' -ForegroundColor Yellow
         }
     }
 
@@ -180,8 +250,6 @@ function Invoke-ProgramInstallation {
     Write-Host ("Программа: {0}" -f $displayName)
     Write-Host ("Файл:      {0}" -f $Item.Exe.FullName)
     Write-Host ("Аргументы: {0}" -f $argumentsText)
-
-    if (-not (Confirm-MinstAction 'Начать установку?')) { return }
 
     $result = Invoke-MinstProcess `
         -FilePath $Item.Exe.FullName `
@@ -222,7 +290,6 @@ function Invoke-AllProgramInstallations {
     }
 
     Write-Host ''
-    if (-not (Confirm-MinstAction 'Начать последовательную установку всех программ?')) { return }
 
     Write-MinstLog -Message 'Старт установки всех программ из software'
 
@@ -285,10 +352,7 @@ function Invoke-AllProgramInstallations {
             $installed++
         } else {
             $failed++
-            if (-not (Confirm-MinstAction 'Продолжить установку остальных программ?')) {
-                $stopped = $true
-                break
-            }
+            Write-Host '[ВНИМАНИЕ] Ошибка установки, продолжаю со следующей программой.' -ForegroundColor Yellow
         }
 
         if ($result.RebootHint) {
@@ -337,14 +401,14 @@ function Show-ProgramMenu {
         Write-Host '  A. Установить все программы'
         Write-Host '  0. Назад'
         Write-Host ''
-        $answer = Read-MinstInput 'Выбери программу'
+        $answer = Read-MinstChoice -Prompt 'Выбери программу' -MaxIndex $items.Count
         if ($null -eq $answer) { return }
 
         $answerText = $answer.Trim()
 
         if ($answerText -eq '0') { return }
 
-        if ($answerText -match '^(a|а|all|все)$') {
+        if ($answerText -match '^(a|а)$') {
             Invoke-AllProgramInstallations
             Wait-MinstContinue
             continue
@@ -370,8 +434,8 @@ function Show-MainMenu {
         Write-Host '==================================================='
         Write-Host ''
         Write-Host '  1 - Установить программу из software'
-        Write-Host '  2 - Установить драйверы (Snappy Driver Installer)'
-        Write-Host '  3 - Установить Microsoft Office 2021'
+        Write-Host '  2 - Установить драйверы (Snappy Driver Installer, в фоне)'
+        Write-Host '  3 - Установить Microsoft Office 2021 (в фоне)'
         Write-Host '  4 - Активировать Windows/Office (MAS)'
         Write-Host '  5 - Очистить Windows 11 (Win11Debloat)'
         Write-Host '  6 - Добавить значки на рабочий стол'
@@ -383,7 +447,7 @@ function Show-MainMenu {
         Write-Host ''
         Write-Host '==================================================='
 
-        $choice = Read-MinstInput 'Выбери пункт'
+        $choice = Read-MinstChoice -Prompt 'Выбери пункт' -MaxIndex 9
         if ($null -eq $choice) { return }
 
         switch ($choice.Trim()) {
@@ -392,11 +456,11 @@ function Show-MainMenu {
             }
             '2' {
                 Invoke-MenuAction -Title 'установку драйверов SDI' -Action { Invoke-DriverInstall }
-                Wait-MinstContinue
+                # Возврат в меню сразу после запуска: ожидание и статус не нужны.
             }
             '3' {
                 Invoke-MenuAction -Title 'установку Microsoft Office 2021' -Action { Invoke-OfficeInstall }
-                Wait-MinstContinue
+                # Возврат в меню сразу после запуска: ожидание и статус не нужны.
             }
             '4' {
                 Invoke-MenuAction -Title 'активацию Windows/Office (MAS)' -Action { Invoke-Activation }

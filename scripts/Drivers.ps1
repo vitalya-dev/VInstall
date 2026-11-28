@@ -1,6 +1,7 @@
 ﻿<#
     Drivers.ps1
     Запуск Snappy Driver Installer из integrations/SDI/.
+    Запускается в фоне без ожидания и без наблюдения за процессом.
 #>
 
 function Invoke-DriverInstall {
@@ -24,7 +25,7 @@ function Invoke-DriverInstall {
     }
 
     Write-Host ("SDI: {0}" -f $sdiExe.FullName)
-    return Invoke-MinstProcess `
+    return Start-MinstProcessBackground `
         -FilePath $sdiExe.FullName `
         -Arguments '-autoinstall' `
         -WorkingDirectory $sdiDir `

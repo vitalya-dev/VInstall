@@ -1,6 +1,6 @@
 ﻿<#
     Installer.ps1
-    Запуск внешнего процесса с ожиданием завершения и запись результата в лог.
+    Запуск внешнего процесса с ожиданием завершения или в фоне, запись результата в лог.
     Не содержит логики меню и разбора INI.
 #>
 
@@ -30,6 +30,8 @@ function New-MinstResult {
 function Invoke-MinstProcess {
     <#
         Запускает файл с аргументами, ждёт завершения и возвращает результат.
+        Ждём только сам процесс через WaitForExit(): Start-Process -Wait также ждёт
+        дочерние процессы, из-за чего установщики вроде PDF24 могут «зависнуть».
         Ok = $true означает, что процесс был запущен и завершён (код может быть любым).
         Ошибка запуска возвращается в поле Error, исключение наружу не выбрасывается.
     #>
@@ -54,7 +56,15 @@ function Invoke-MinstProcess {
         $LogFile = $script:LogFile
     }
 
-    if (-not (Test-Path -LiteralPath $FilePath -PathType Leaf)) {
+    $resolvedFilePath = $FilePath
+    if (-not (Test-Path -LiteralPath $resolvedFilePath -PathType Leaf)) {
+        $command = Get-Command -Name $FilePath -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+        if ($null -ne $command -and -not [string]::IsNullOrWhiteSpace($command.Source)) {
+            $resolvedFilePath = $command.Source
+        }
+    }
+
+    if (-not (Test-Path -LiteralPath $resolvedFilePath -PathType Leaf)) {
         $message = "Файл не найден: $FilePath"
         Write-MinstLog -Message $message -Level 'ERROR' -LogFile $LogFile
         return New-MinstResult -Name $DisplayName -Ok $false -Error $message
@@ -62,10 +72,10 @@ function Invoke-MinstProcess {
 
     if ([string]::IsNullOrWhiteSpace($WorkingDirectory) -or
         -not (Test-Path -LiteralPath $WorkingDirectory -PathType Container)) {
-        $WorkingDirectory = Split-Path -Parent $FilePath
+        $WorkingDirectory = Split-Path -Parent $resolvedFilePath
     }
 
-    Write-MinstLog -Message ("Запуск: {0}; файл: {1}; аргументы: {2}" -f $DisplayName, $FilePath, $Arguments) -LogFile $LogFile
+    Write-MinstLog -Message ("Запуск: {0}; файл: {1}; аргументы: {2}" -f $DisplayName, $resolvedFilePath, $Arguments) -LogFile $LogFile
     Write-Host ("[ЗАПУСК] {0}" -f $DisplayName) -ForegroundColor Cyan
     if (-not [string]::IsNullOrWhiteSpace($Arguments)) {
         Write-Host ("          Аргументы: {0}" -f $Arguments)
@@ -75,9 +85,8 @@ function Invoke-MinstProcess {
 
     try {
         $startParams = @{
-            FilePath         = $FilePath
+            FilePath         = $resolvedFilePath
             WorkingDirectory = $WorkingDirectory
-            Wait             = $true
             PassThru         = $true
             ErrorAction      = 'Stop'
         }
@@ -94,6 +103,79 @@ function Invoke-MinstProcess {
         Write-MinstLog -Message ("Завершено: {0}; код: {1}; длительность: {2}" -f $DisplayName, $exitCode, $duration.ToString('hh\:mm\:ss')) -LogFile $LogFile
 
         return New-MinstResult -Name $DisplayName -Ok $true -ExitCode $exitCode -Duration $duration -RebootHint ($exitCode -eq 3010 -or $exitCode -eq 1641)
+    } catch {
+        $duration = (Get-Date) - $startedAt
+        $message = $_.Exception.Message
+        Write-MinstLog -Message ("Ошибка запуска {0}: {1}" -f $DisplayName, $message) -Level 'ERROR' -LogFile $LogFile
+        return New-MinstResult -Name $DisplayName -Ok $false -Error $message -Duration $duration
+    }
+}
+
+function Start-MinstProcessBackground {
+    <#
+        Запускает процесс и сразу возвращает управление.
+        Код завершения не отслеживается: пользователь явно попросил не наблюдать за установкой.
+        При успешном запуске возвращает $null, при ошибке — результат с полем Error.
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$FilePath,
+
+        [string]$Arguments = '',
+
+        [string]$WorkingDirectory,
+
+        [string]$DisplayName,
+
+        [string]$LogFile
+    )
+
+    if ([string]::IsNullOrWhiteSpace($DisplayName)) {
+        $DisplayName = [System.IO.Path]::GetFileName($FilePath)
+    }
+    if ([string]::IsNullOrWhiteSpace($LogFile)) {
+        $LogFile = $script:LogFile
+    }
+
+    $resolvedFilePath = $FilePath
+    if (-not (Test-Path -LiteralPath $resolvedFilePath -PathType Leaf)) {
+        $command = Get-Command -Name $FilePath -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+        if ($null -ne $command -and -not [string]::IsNullOrWhiteSpace($command.Source)) {
+            $resolvedFilePath = $command.Source
+        }
+    }
+
+    if (-not (Test-Path -LiteralPath $resolvedFilePath -PathType Leaf)) {
+        $message = "Файл не найден: $FilePath"
+        Write-MinstLog -Message $message -Level 'ERROR' -LogFile $LogFile
+        return New-MinstResult -Name $DisplayName -Ok $false -Error $message
+    }
+
+    if ([string]::IsNullOrWhiteSpace($WorkingDirectory) -or
+        -not (Test-Path -LiteralPath $WorkingDirectory -PathType Container)) {
+        $WorkingDirectory = Split-Path -Parent $resolvedFilePath
+    }
+
+    $startedAt = Get-Date
+
+    try {
+        $startParams = @{
+            FilePath         = $resolvedFilePath
+            WorkingDirectory = $WorkingDirectory
+            PassThru         = $true
+            ErrorAction      = 'Stop'
+        }
+        if (-not [string]::IsNullOrWhiteSpace($Arguments)) {
+            $startParams['ArgumentList'] = $Arguments
+        }
+
+        $process = Start-Process @startParams
+
+        Write-MinstLog -Message ("Запущен в фоне без ожидания: {0}; PID: {1}; файл: {2}; аргументы: {3}" -f $DisplayName, $process.Id, $resolvedFilePath, $Arguments) -LogFile $LogFile
+        Write-Host ("[ЗАПУСК] {0}. Установка идёт в фоне, можно пользоваться меню." -f $DisplayName) -ForegroundColor Cyan
+
+        return $null
     } catch {
         $duration = (Get-Date) - $startedAt
         $message = $_.Exception.Message
