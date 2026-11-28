@@ -1,0 +1,134 @@
+﻿<#
+    Installer.ps1
+    Запуск внешнего процесса с ожиданием завершения и запись результата в лог.
+    Не содержит логики меню и разбора INI.
+#>
+
+function New-MinstResult {
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$Name,
+        [bool]$Ok = $true,
+        [string]$Error,
+        [object]$ExitCode,
+        [object]$Duration,
+        [bool]$RebootHint = $false,
+        [bool]$Skipped = $false
+    )
+
+    return [pscustomobject]@{
+        Name       = $Name
+        Ok         = $Ok
+        Error      = $Error
+        ExitCode   = $ExitCode
+        Duration   = $Duration
+        RebootHint = $RebootHint
+        Skipped    = $Skipped
+    }
+}
+
+function Invoke-MinstProcess {
+    <#
+        Запускает файл с аргументами, ждёт завершения и возвращает результат.
+        Ok = $true означает, что процесс был запущен и завершён (код может быть любым).
+        Ошибка запуска возвращается в поле Error, исключение наружу не выбрасывается.
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$FilePath,
+
+        [string]$Arguments = '',
+
+        [string]$WorkingDirectory,
+
+        [string]$DisplayName,
+
+        [string]$LogFile
+    )
+
+    if ([string]::IsNullOrWhiteSpace($DisplayName)) {
+        $DisplayName = [System.IO.Path]::GetFileName($FilePath)
+    }
+    if ([string]::IsNullOrWhiteSpace($LogFile)) {
+        $LogFile = $script:LogFile
+    }
+
+    if (-not (Test-Path -LiteralPath $FilePath -PathType Leaf)) {
+        $message = "Файл не найден: $FilePath"
+        Write-MinstLog -Message $message -Level 'ERROR' -LogFile $LogFile
+        return New-MinstResult -Name $DisplayName -Ok $false -Error $message
+    }
+
+    if ([string]::IsNullOrWhiteSpace($WorkingDirectory) -or
+        -not (Test-Path -LiteralPath $WorkingDirectory -PathType Container)) {
+        $WorkingDirectory = Split-Path -Parent $FilePath
+    }
+
+    Write-MinstLog -Message ("Запуск: {0}; файл: {1}; аргументы: {2}" -f $DisplayName, $FilePath, $Arguments) -LogFile $LogFile
+    Write-Host ("[ЗАПУСК] {0}" -f $DisplayName) -ForegroundColor Cyan
+    if (-not [string]::IsNullOrWhiteSpace($Arguments)) {
+        Write-Host ("          Аргументы: {0}" -f $Arguments)
+    }
+
+    $startedAt = Get-Date
+
+    try {
+        $startParams = @{
+            FilePath         = $FilePath
+            WorkingDirectory = $WorkingDirectory
+            Wait             = $true
+            PassThru         = $true
+            ErrorAction      = 'Stop'
+        }
+        if (-not [string]::IsNullOrWhiteSpace($Arguments)) {
+            $startParams['ArgumentList'] = $Arguments
+        }
+
+        $process = Start-Process @startParams
+        $process.WaitForExit()
+
+        $exitCode = $process.ExitCode
+        $duration = (Get-Date) - $startedAt
+
+        Write-MinstLog -Message ("Завершено: {0}; код: {1}; длительность: {2}" -f $DisplayName, $exitCode, $duration.ToString('hh\:mm\:ss')) -LogFile $LogFile
+
+        return New-MinstResult -Name $DisplayName -Ok $true -ExitCode $exitCode -Duration $duration -RebootHint ($exitCode -eq 3010 -or $exitCode -eq 1641)
+    } catch {
+        $duration = (Get-Date) - $startedAt
+        $message = $_.Exception.Message
+        Write-MinstLog -Message ("Ошибка запуска {0}: {1}" -f $DisplayName, $message) -Level 'ERROR' -LogFile $LogFile
+        return New-MinstResult -Name $DisplayName -Ok $false -Error $message -Duration $duration
+    }
+}
+
+function Show-MinstResult {
+    param(
+        [Parameter(Mandatory = $true)]
+        $Result
+    )
+
+    if ($Result.Skipped) {
+        Write-Host ("[ПРОПУЩЕНО] {0}" -f $Result.Name) -ForegroundColor Yellow
+        return
+    }
+
+    if ($Result.Error) {
+        Write-Host ("[ОШИБКА] {0}: {1}" -f $Result.Name, $Result.Error) -ForegroundColor Red
+        return
+    }
+
+    if ($null -ne $Result.ExitCode) {
+        $durationText = ''
+        if ($null -ne $Result.Duration) {
+            $durationText = " Длительность: $($Result.Duration.ToString('hh\:mm\:ss'))."
+        }
+        Write-Host ("[ЗАВЕРШЕНО] {0}. Код завершения: {1}.{2}" -f $Result.Name, $Result.ExitCode, $durationText) -ForegroundColor Green
+    } else {
+        Write-Host ("[ГОТОВО] {0}." -f $Result.Name) -ForegroundColor Green
+    }
+
+    if ($Result.RebootHint) {
+        Write-Host '[ВНИМАНИЕ] Установщик сообщил код, который обычно означает необходимость перезагрузки.' -ForegroundColor Yellow
+    }
+}

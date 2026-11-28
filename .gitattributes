@@ -1,0 +1,5 @@
+# Проект рассчитан на Windows: в рабочей копии сохраняем CRLF.
+* text=auto eol=crlf
+
+# Справочник MInstAll хранится байт-в-байт (UTF-16 LE с BOM).
+config/minst.ini -text

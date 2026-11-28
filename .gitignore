@@ -1,0 +1,17 @@
+# Minstall-tui: в git хранится только код и конфигурация.
+# Установщики и сторонние инструменты лежат на USB-накопителе, но не в репозитории.
+
+# Установщики программ
+software/*
+!software/.gitkeep
+
+# Сторонние инструменты (SDI, MAS, Office, Win11Debloat) — десятки гигабайт
+integrations/*
+!integrations/.gitkeep
+
+# Журналы и временные файлы
+logs/*
+!logs/.gitkeep
+temp/*
+!temp/.gitkeep
+*.log
