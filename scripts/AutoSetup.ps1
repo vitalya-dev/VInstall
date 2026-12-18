@@ -130,14 +130,19 @@ function Wait-VInstallOfficeInstalled {
         $installed = Test-VInstallOfficeInstalled
 
         if (-not $setupRunning -and $installed) {
+            if ($announced) {
+                Write-VInstallLog -Message 'Авторежим: установка Office завершена, Setup.exe не запущен и Office найден.'
+            }
             return $true
         }
 
         if (-not $announced) {
             if ($setupRunning) {
                 Write-Host '  Office ещё устанавливается. Жду завершения установки...' -ForegroundColor Yellow
+                Write-VInstallLog -Message 'Авторежим: Setup.exe Office ещё запущен, ожидание завершения установки.'
             } else {
                 Write-Host '  Office ещё не найден. Жду окончания установки...' -ForegroundColor Yellow
+                Write-VInstallLog -Message 'Авторежим: Office пока не найден, ожидание завершения установки.' -Level 'WARN'
             }
             $announced = $true
         }
