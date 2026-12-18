@@ -3,6 +3,37 @@
     Показ системных значков и копирование ярлыков Office на рабочий стол.
 #>
 
+function Get-VInstallOfficeShortcutNames {
+    return @('Word.lnk', 'Excel.lnk', 'PowerPoint.lnk')
+}
+
+function Find-VInstallOfficeShortcut {
+    <#
+        Ищет ярлык Office (Word.lnk и т.п.) в меню «Пуск»: общие и пользовательские программы.
+    #>
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$ShortcutName
+    )
+
+    $directories = @(
+        [System.Environment]::GetFolderPath('CommonPrograms'),
+        [System.Environment]::GetFolderPath('Programs')
+    )
+
+    foreach ($directory in $directories) {
+        if ([string]::IsNullOrWhiteSpace($directory) -or -not (Test-Path -LiteralPath $directory -PathType Container)) { continue }
+
+        $candidate = Get-ChildItem -LiteralPath $directory -Filter $ShortcutName -File -Recurse -ErrorAction SilentlyContinue |
+            Select-Object -First 1
+        if ($null -ne $candidate) {
+            return $candidate.FullName
+        }
+    }
+
+    return $null
+}
+
 function Invoke-Shortcuts {
     $resultName = 'Ярлыки и значки'
     $desktop = [System.Environment]::GetFolderPath('Desktop')
@@ -23,9 +54,7 @@ function Invoke-Shortcuts {
         return New-VInstallResult -Name $resultName -Ok $false -Error ("Не удалось изменить значки рабочего стола: {0}" -f $_.Exception.Message)
     }
 
-    $commonPrograms = [System.Environment]::GetFolderPath('CommonPrograms')
-    $userPrograms = [System.Environment]::GetFolderPath('Programs')
-    $shortcutNames = @('Word.lnk', 'Excel.lnk', 'PowerPoint.lnk')
+    $shortcutNames = @(Get-VInstallOfficeShortcutNames)
     $copied = 0
     $notFound = New-Object System.Collections.ArrayList
 
@@ -35,17 +64,7 @@ function Invoke-Shortcuts {
         # Не перезаписываем существующий ярлык и не создаём дубликаты.
         if (Test-Path -LiteralPath $destination -PathType Leaf) { continue }
 
-        $source = $null
-        foreach ($directory in @($commonPrograms, $userPrograms)) {
-            if ([string]::IsNullOrWhiteSpace($directory) -or -not (Test-Path -LiteralPath $directory -PathType Container)) { continue }
-
-            $candidate = Get-ChildItem -LiteralPath $directory -Filter $shortcutName -File -Recurse -ErrorAction SilentlyContinue |
-                Select-Object -First 1
-            if ($null -ne $candidate) {
-                $source = $candidate.FullName
-                break
-            }
-        }
+        $source = Find-VInstallOfficeShortcut -ShortcutName $shortcutName
 
         if ($null -eq $source) {
             [void]$notFound.Add($shortcutName)

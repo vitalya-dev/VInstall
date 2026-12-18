@@ -111,36 +111,46 @@ function Test-VInstallOfficeInstalled {
 
 function Wait-VInstallOfficeInstalled {
     <#
-        Ждёт, пока Office появится в системе.
-        Нужно для авторежима: Setup.exe запущен в фоне и мог ещё не завершиться.
+        Ждёт, пока Office действительно установится.
+        Нужно для авторежима: Setup.exe запущен в фоне, а записи в реестре и файлы Office
+        появляются ещё до окончания установки, поэтому недостаточно одной проверки реестра.
+        Установка считается завершённой, когда Setup.exe из integrations/Office уже не запущен
+        и Office определяется в системе.
     #>
     param(
         [int]$MaxSeconds = 600,
         [int]$IntervalSeconds = 10
     )
 
-    if (Test-VInstallOfficeInstalled) {
-        return $true
-    }
-
-    Write-Host '  Office ещё не найден. Жду окончания установки...' -ForegroundColor Yellow
-
     $deadline = (Get-Date).AddSeconds($MaxSeconds)
-    while ((Get-Date) -lt $deadline) {
+    $announced = $false
+
+    while ($true) {
+        $setupRunning = Test-VInstallOfficeSetupRunning
+        $installed = Test-VInstallOfficeInstalled
+
+        if (-not $setupRunning -and $installed) {
+            return $true
+        }
+
+        if (-not $announced) {
+            if ($setupRunning) {
+                Write-Host '  Office ещё устанавливается. Жду завершения установки...' -ForegroundColor Yellow
+            } else {
+                Write-Host '  Office ещё не найден. Жду окончания установки...' -ForegroundColor Yellow
+            }
+            $announced = $true
+        }
+
         $remaining = [int](($deadline - (Get-Date)).TotalSeconds)
-        if ($remaining -le 0) { break }
+        if ($remaining -le 0) {
+            return $false
+        }
 
         Write-Host ("  Ожидание Office: осталось {0} сек." -f $remaining) -ForegroundColor DarkYellow
         $sleepSeconds = [int][Math]::Min($IntervalSeconds, [Math]::Max(1, $remaining))
         Start-Sleep -Seconds $sleepSeconds
-
-        if (Test-VInstallOfficeInstalled) {
-            Write-Host '  Office найден.' -ForegroundColor Green
-            return $true
-        }
     }
-
-    return $false
 }
 
 function Test-VInstallInternetConnection {
