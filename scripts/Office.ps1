@@ -24,24 +24,63 @@ function Get-OfficeSetupFile {
     return $setups[0]
 }
 
+function Get-VInstallOfficeClientFolder {
+    <#
+        Каталог Click-to-Run, куда Office распаковывает и запускает свои установочные процессы.
+    #>
+    if ([string]::IsNullOrWhiteSpace($env:CommonProgramFiles)) {
+        return $null
+    }
+
+    $path = Join-Path $env:CommonProgramFiles 'Microsoft Shared\ClickToRun'
+    if (Test-Path -LiteralPath $path -PathType Container) {
+        return $path
+    }
+
+    return $null
+}
+
 function Test-VInstallOfficeSetupRunning {
     <#
-        Проверяет, идёт ли ещё установка Office: запущен ли Setup.exe из integrations/Office.
-        Нужно потому, что записи в реестре и WINWORD.EXE появляются раньше окончания установки.
+        Проверяет, идёт ли ещё установка/переустановка Office.
+        Setup.exe из integrations/Office после старта передаёт работу Click-to-Run и может быстро завершиться,
+        поэтому дополнительно проверяем процессы Click-to-Run и признак незавершённого streaming.
     #>
     $officeDir = Join-Path $script:ProjectRoot 'integrations\Office'
     $officePrefix = [System.IO.Path]::GetFullPath($officeDir).TrimEnd('\') + '\'
 
+    $clickToRunDir = Get-VInstallOfficeClientFolder
+    $clickToRunPrefix = $null
+    if ($null -ne $clickToRunDir) {
+        $clickToRunPrefix = [System.IO.Path]::GetFullPath($clickToRunDir).TrimEnd('\') + '\'
+    }
+
+    $processes = @()
     try {
-        $processes = @(Get-CimInstance -ClassName Win32_Process -Filter "Name = 'Setup.exe'" -ErrorAction Stop)
+        $processes = @(Get-CimInstance -ClassName Win32_Process `
+            -Filter "Name = 'Setup.exe' OR Name = 'OfficeSetup.exe' OR Name = 'OfficeC2RClient.exe'" `
+            -ErrorAction Stop)
     } catch {
-        $processes = @(Get-Process -Name 'Setup' -ErrorAction SilentlyContinue)
+        $processes = @(Get-Process -Name 'Setup', 'OfficeSetup', 'OfficeC2RClient' -ErrorAction SilentlyContinue)
     }
 
     foreach ($process in $processes) {
+        $name = ''
+        try {
+            $name = [System.IO.Path]::GetFileNameWithoutExtension([string]$process.Name)
+        } catch {
+            $name = ''
+        }
+
+        if ($name -ieq 'OfficeC2RClient' -or $name -ieq 'OfficeSetup') {
+            return $true
+        }
+
         $path = $null
         try {
-            $path = [string]$process.ExecutablePath
+            if ($process.PSObject.Properties['ExecutablePath']) {
+                $path = [string]$process.ExecutablePath
+            }
             if ([string]::IsNullOrWhiteSpace($path) -and $process.PSObject.Properties['Path']) {
                 $path = [string]$process.Path
             }
@@ -56,9 +95,24 @@ function Test-VInstallOfficeSetupRunning {
             if ($fullPath.StartsWith($officePrefix, [System.StringComparison]::OrdinalIgnoreCase)) {
                 return $true
             }
+            if ($null -ne $clickToRunPrefix -and $fullPath.StartsWith($clickToRunPrefix, [System.StringComparison]::OrdinalIgnoreCase)) {
+                return $true
+            }
         } catch {
             continue
         }
+    }
+
+    try {
+        $configuration = Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Office\ClickToRun\Configuration' -ErrorAction Stop
+        if ($null -ne $configuration.PSObject.Properties['StreamingFinished']) {
+            $streamingFinished = [string]$configuration.StreamingFinished
+            if ($streamingFinished -ieq 'False' -or $streamingFinished -eq '0') {
+                return $true
+            }
+        }
+    } catch {
+        # Ключа Click-to-Run может не быть — значит, установка не идёт.
     }
 
     return $false

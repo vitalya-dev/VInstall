@@ -109,16 +109,30 @@ function Test-VInstallOfficeInstalled {
     return $false
 }
 
+function Test-VInstallOfficeShortcutsReady {
+    <#
+        Ярлыки Office в меню «Пуск» появляются ближе к концу установки/переустановки.
+        Если Office уже был установлен, они есть сразу; во время переустановки могут отсутствовать.
+    #>
+    foreach ($shortcutName in @(Get-VInstallOfficeShortcutNames)) {
+        if ($null -eq (Find-VInstallOfficeShortcut -ShortcutName $shortcutName)) {
+            return $false
+        }
+    }
+
+    return $true
+}
+
 function Wait-VInstallOfficeInstalled {
     <#
         Ждёт, пока Office действительно установится.
-        Нужно для авторежима: Setup.exe запущен в фоне, а записи в реестре и файлы Office
-        появляются ещё до окончания установки, поэтому недостаточно одной проверки реестра.
-        Установка считается завершённой, когда Setup.exe из integrations/Office уже не запущен
-        и Office определяется в системе.
+        Нужно для авторежима: установка идёт в фоне, а записи в реестре и файлы Office
+        могут остаться от прошлой установки или появиться ещё до окончания.
+        Установка считается завершённой, когда не видно процессов установщика Office
+        (Setup.exe, Click-to-Run), Office определяется в системе и есть его ярлыки в меню «Пуск».
     #>
     param(
-        [int]$MaxSeconds = 600,
+        [int]$MaxSeconds = 900,
         [int]$IntervalSeconds = 10
     )
 
@@ -128,18 +142,19 @@ function Wait-VInstallOfficeInstalled {
     while ($true) {
         $setupRunning = Test-VInstallOfficeSetupRunning
         $installed = Test-VInstallOfficeInstalled
+        $shortcutsReady = if ($installed) { Test-VInstallOfficeShortcutsReady } else { $false }
 
-        if (-not $setupRunning -and $installed) {
+        if (-not $setupRunning -and $installed -and $shortcutsReady) {
             if ($announced) {
-                Write-VInstallLog -Message 'Авторежим: установка Office завершена, Setup.exe не запущен и Office найден.'
+                Write-VInstallLog -Message 'Авторежим: установка Office завершена, установщик не запущен, Office и его ярлыки найдены.'
             }
             return $true
         }
 
         if (-not $announced) {
-            if ($setupRunning) {
+            if ($setupRunning -or $installed) {
                 Write-Host '  Office ещё устанавливается. Жду завершения установки...' -ForegroundColor Yellow
-                Write-VInstallLog -Message 'Авторежим: Setup.exe Office ещё запущен, ожидание завершения установки.'
+                Write-VInstallLog -Message 'Авторежим: установка Office ещё идёт, ожидание завершения.'
             } else {
                 Write-Host '  Office ещё не найден. Жду окончания установки...' -ForegroundColor Yellow
                 Write-VInstallLog -Message 'Авторежим: Office пока не найден, ожидание завершения установки.' -Level 'WARN'
@@ -221,13 +236,13 @@ function Invoke-AutoSetupActivationStage {
         Перед активацией ждём Office и интернет.
         Отсутствие Office не отменяет активацию: это значит, что установка ещё идёт.
     #>
-    $officeOk = Wait-VInstallOfficeInstalled -MaxSeconds 600 -IntervalSeconds 10
+    $officeOk = Wait-VInstallOfficeInstalled -MaxSeconds 900 -IntervalSeconds 10
 
     if ($officeOk) {
         Write-Host '  Office: найден' -ForegroundColor DarkGray
     } else {
-        Write-Host '[ВНИМАНИЕ] Office не найден после ожидания 10 минут. Активацию запускаем всё равно.' -ForegroundColor Yellow
-        Write-VInstallLog -Message 'Авторежим: Office не найден после ожидания 10 минут; активация запускается всё равно.' -Level 'WARN'
+        Write-Host '[ВНИМАНИЕ] Office не найден после ожидания 15 минут. Активацию запускаем всё равно.' -ForegroundColor Yellow
+        Write-VInstallLog -Message 'Авторежим: Office не найден после ожидания 15 минут; активация запускается всё равно.' -Level 'WARN'
     }
 
     $internetOk = Wait-VInstallInternetConnection -MaxSeconds 300 -IntervalSeconds 5
