@@ -61,8 +61,11 @@ function Invoke-VInstallProcess {
         $command = Get-Command -Name $FilePath -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
         if ($null -ne $command -and -not [string]::IsNullOrWhiteSpace($command.Source)) {
             $resolvedFilePath = $command.Source
+            Write-VInstallLog -Message ("Путь к файлу найден через PATH: {0} -> {1}" -f $FilePath, $resolvedFilePath) -LogFile $LogFile
         }
     }
+
+    Write-VInstallLog -Message ("Проверка файла перед запуском: {0}; файл: {1}" -f $DisplayName, $resolvedFilePath) -LogFile $LogFile
 
     if (-not (Test-Path -LiteralPath $resolvedFilePath -PathType Leaf)) {
         $message = "Файл не найден: $FilePath"
@@ -75,13 +78,14 @@ function Invoke-VInstallProcess {
         $WorkingDirectory = Split-Path -Parent $resolvedFilePath
     }
 
-    Write-VInstallLog -Message ("Запуск: {0}; файл: {1}; аргументы: {2}" -f $DisplayName, $resolvedFilePath, $Arguments) -LogFile $LogFile
+    Write-VInstallLog -Message ("Запуск: {0}; файл: {1}; аргументы: {2}; рабочий каталог: {3}" -f $DisplayName, $resolvedFilePath, $Arguments, $WorkingDirectory) -LogFile $LogFile
     Write-Host ("[ЗАПУСК] {0}" -f $DisplayName) -ForegroundColor Cyan
     if (-not [string]::IsNullOrWhiteSpace($Arguments)) {
         Write-Host ("          Аргументы: {0}" -f $Arguments)
     }
 
     $startedAt = Get-Date
+    $process = $null
 
     try {
         $startParams = @{
@@ -95,18 +99,25 @@ function Invoke-VInstallProcess {
         }
 
         $process = Start-Process @startParams
+        Write-VInstallLog -Message ("Процесс запущен: {0}; PID: {1}; ожидание завершения" -f $DisplayName, $process.Id) -LogFile $LogFile
         $process.WaitForExit()
 
         $exitCode = $process.ExitCode
         $duration = (Get-Date) - $startedAt
+        $rebootHint = ($exitCode -eq 3010 -or $exitCode -eq 1641)
+        $rebootText = ''
+        if ($rebootHint) { $rebootText = '; код обычно означает необходимость перезагрузки' }
 
-        Write-VInstallLog -Message ("Завершено: {0}; код: {1}; длительность: {2}" -f $DisplayName, $exitCode, $duration.ToString('hh\:mm\:ss')) -LogFile $LogFile
+        Write-VInstallLog -Message ("Завершено: {0}; PID: {1}; код: {2}{3}; длительность: {4}" -f `
+            $DisplayName, $process.Id, $exitCode, $rebootText, $duration.ToString('hh\:mm\:ss')) -LogFile $LogFile
 
-        return New-VInstallResult -Name $DisplayName -Ok $true -ExitCode $exitCode -Duration $duration -RebootHint ($exitCode -eq 3010 -or $exitCode -eq 1641)
+        return New-VInstallResult -Name $DisplayName -Ok $true -ExitCode $exitCode -Duration $duration -RebootHint $rebootHint
     } catch {
         $duration = (Get-Date) - $startedAt
         $message = $_.Exception.Message
-        Write-VInstallLog -Message ("Ошибка запуска {0}: {1}" -f $DisplayName, $message) -Level 'ERROR' -LogFile $LogFile
+        $pidText = if ($null -ne $process) { [string]$process.Id } else { 'не запущен' }
+        Write-VInstallErrorLog -Context ("Ошибка запуска/ожидания {0}" -f $DisplayName) -ErrorRecord $_ -LogFile $LogFile `
+            -Additional ("файл: {0}; аргументы: {1}; рабочий каталог: {2}; PID: {3}; длительность: {4}" -f $resolvedFilePath, $Arguments, $WorkingDirectory, $pidText, $duration.ToString('hh\:mm\:ss'))
         return New-VInstallResult -Name $DisplayName -Ok $false -Error $message -Duration $duration
     }
 }
@@ -147,6 +158,16 @@ function Start-VInstallProcessBackground {
     }
 
     if (-not (Test-Path -LiteralPath $resolvedFilePath -PathType Leaf)) {
+        $command = Get-Command -Name $FilePath -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+        if ($null -ne $command -and -not [string]::IsNullOrWhiteSpace($command.Source)) {
+            $resolvedFilePath = $command.Source
+            Write-VInstallLog -Message ("Путь к файлу найден через PATH: {0} -> {1}" -f $FilePath, $resolvedFilePath) -LogFile $LogFile
+        }
+    }
+
+    Write-VInstallLog -Message ("Проверка файла перед фоновым запуском: {0}; файл: {1}" -f $DisplayName, $resolvedFilePath) -LogFile $LogFile
+
+    if (-not (Test-Path -LiteralPath $resolvedFilePath -PathType Leaf)) {
         $message = "Файл не найден: $FilePath"
         Write-VInstallLog -Message $message -Level 'ERROR' -LogFile $LogFile
         return New-VInstallResult -Name $DisplayName -Ok $false -Error $message
@@ -170,6 +191,7 @@ function Start-VInstallProcessBackground {
             $startParams['ArgumentList'] = $Arguments
         }
 
+        Write-VInstallLog -Message ("Фоновый запуск: {0}; файл: {1}; аргументы: {2}; рабочий каталог: {3}" -f $DisplayName, $resolvedFilePath, $Arguments, $WorkingDirectory) -LogFile $LogFile
         $process = Start-Process @startParams
 
         Write-VInstallLog -Message ("Запущен в фоне без ожидания: {0}; PID: {1}; файл: {2}; аргументы: {3}" -f $DisplayName, $process.Id, $resolvedFilePath, $Arguments) -LogFile $LogFile
@@ -179,7 +201,8 @@ function Start-VInstallProcessBackground {
     } catch {
         $duration = (Get-Date) - $startedAt
         $message = $_.Exception.Message
-        Write-VInstallLog -Message ("Ошибка запуска {0}: {1}" -f $DisplayName, $message) -Level 'ERROR' -LogFile $LogFile
+        Write-VInstallErrorLog -Context ("Ошибка фонового запуска {0}" -f $DisplayName) -ErrorRecord $_ -LogFile $LogFile `
+            -Additional ("файл: {0}; аргументы: {1}; рабочий каталог: {2}" -f $resolvedFilePath, $Arguments, $WorkingDirectory)
         return New-VInstallResult -Name $DisplayName -Ok $false -Error $message -Duration $duration
     }
 }

@@ -15,22 +15,28 @@ function Invoke-NetshWlan {
         throw "netsh.exe не найден: $netsh"
     }
 
+    Write-VInstallLog -Message ("Wi-Fi: запуск {0} с аргументами: {1}" -f $netsh, $Arguments)
     $process = Start-Process -FilePath $netsh -ArgumentList $Arguments -Wait -PassThru -WindowStyle Hidden -ErrorAction Stop
+    Write-VInstallLog -Message ("Wi-Fi: netsh завершён; PID: {0}; код: {1}" -f $process.Id, $process.ExitCode)
     return $process.ExitCode
 }
 
 function Invoke-WiFiImport {
     $resultName = 'Wi-Fi'
     $wifiDir = Join-Path $script:ProjectRoot 'wifi_profiles'
+    Write-VInstallLog -Message ("Wi-Fi: импорт профилей из {0}" -f $wifiDir)
 
     if (-not (Test-Path -LiteralPath $wifiDir -PathType Container)) {
+        Write-VInstallLog -Message ("Wi-Fi: каталог профилей не найден: {0}" -f $wifiDir) -Level 'ERROR'
         return New-VInstallResult -Name $resultName -Ok $false -Error "Каталог не найден: $wifiDir"
     }
 
     $profiles = @(Get-ChildItem -LiteralPath $wifiDir -Filter '*.xml' -File -ErrorAction SilentlyContinue | Sort-Object Name)
     if ($profiles.Count -eq 0) {
+        Write-VInstallLog -Message ("Wi-Fi: в {0} нет XML-профилей" -f $wifiDir) -Level 'ERROR'
         return New-VInstallResult -Name $resultName -Ok $false -Error "В $wifiDir нет XML-профилей"
     }
+    Write-VInstallLog -Message ("Wi-Fi: найдено XML-профилей: {0}" -f $profiles.Count)
 
     $added = 0
     $failed = 0
@@ -40,6 +46,7 @@ function Invoke-WiFiImport {
         try {
             $exitCode = Invoke-NetshWlan -Arguments ('wlan add profile filename="{0}"' -f $profile.FullName)
         } catch {
+            Write-VInstallErrorLog -Context ("Wi-Fi: ошибка добавления профиля {0}" -f $profile.Name) -ErrorRecord $_
             return New-VInstallResult -Name $resultName -Ok $false -Error $_.Exception.Message
         }
 
@@ -56,6 +63,7 @@ function Invoke-WiFiImport {
             $profileName = [string]$xml.WLANProfile.name
             if (-not [string]::IsNullOrWhiteSpace($profileName)) {
                 [void]$profileNames.Add($profileName)
+                Write-VInstallLog -Message ("Wi-Fi: имя профиля из {0}: {1}" -f $profile.Name, $profileName)
             }
         } catch {
             Write-VInstallLog -Message ("Не удалось прочитать имя профиля {0}: {1}" -f $profile.Name, $_.Exception.Message) -Level 'WARN'
@@ -64,10 +72,12 @@ function Invoke-WiFiImport {
 
     foreach ($profileName in $profileNames) {
         try {
+            Write-VInstallLog -Message ("Wi-Fi: подключение к профилю {0}" -f $profileName)
             $connectCode = Invoke-NetshWlan -Arguments ('wlan connect name="{0}"' -f $profileName)
-            Write-VInstallLog -Message ("Отправлена команда подключения к Wi-Fi: {0} (код {1})" -f $profileName, $connectCode)
+            $connectLevel = if ($connectCode -eq 0) { 'INFO' } else { 'WARN' }
+            Write-VInstallLog -Message ("Отправлена команда подключения к Wi-Fi: {0} (код {1})" -f $profileName, $connectCode) -Level $connectLevel
         } catch {
-            Write-VInstallLog -Message ("Ошибка подключения к Wi-Fi {0}: {1}" -f $profileName, $_.Exception.Message) -Level 'WARN'
+            Write-VInstallErrorLog -Context ("Ошибка подключения к Wi-Fi {0}" -f $profileName) -ErrorRecord $_ -Additional ("профиль: {0}" -f $profileName)
         }
     }
 

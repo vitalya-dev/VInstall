@@ -11,31 +11,47 @@ function Read-VInstallIniText {
     )
 
     $bytes = [System.IO.File]::ReadAllBytes($Path)
-    if ($bytes.Length -eq 0) { return '' }
+    $logEncoding = {
+        param([string]$Name)
+        if (Get-Command Write-VInstallLog -ErrorAction SilentlyContinue) {
+            Write-VInstallLog -Message ("Чтение INI: {0}; размер: {1} байт; кодировка: {2}" -f $Path, $bytes.Length, $Name)
+        }
+    }
+    if ($bytes.Length -eq 0) {
+        & $logEncoding 'пустой файл'
+        return ''
+    }
 
     # UTF-16 LE / BE с BOM
     if ($bytes.Length -ge 2 -and $bytes[0] -eq 0xFF -and $bytes[1] -eq 0xFE) {
+        & $logEncoding 'UTF-16 LE (BOM)'
         return [System.Text.Encoding]::Unicode.GetString($bytes, 2, $bytes.Length - 2)
     }
     if ($bytes.Length -ge 2 -and $bytes[0] -eq 0xFE -and $bytes[1] -eq 0xFF) {
+        & $logEncoding 'UTF-16 BE (BOM)'
         return [System.Text.Encoding]::BigEndianUnicode.GetString($bytes, 2, $bytes.Length - 2)
     }
 
     # UTF-8 с BOM
     if ($bytes.Length -ge 3 -and $bytes[0] -eq 0xEF -and $bytes[1] -eq 0xBB -and $bytes[2] -eq 0xBF) {
+        & $logEncoding 'UTF-8 (BOM)'
         return [System.Text.Encoding]::UTF8.GetString($bytes, 3, $bytes.Length - 3)
     }
 
     # UTF-16 LE без BOM: характерные нулевые байты в нечётных позициях
     if ($bytes.Length -ge 4 -and $bytes[1] -eq 0 -and $bytes[3] -eq 0) {
+        & $logEncoding 'UTF-16 LE (без BOM)'
         return [System.Text.Encoding]::Unicode.GetString($bytes)
     }
 
     # Без BOM: сначала строгий UTF-8, при ошибке — CP1251
     try {
         $strictUtf8 = [System.Text.UTF8Encoding]::new($false, $true)
-        return $strictUtf8.GetString($bytes)
+        $text = $strictUtf8.GetString($bytes)
+        & $logEncoding 'UTF-8 (без BOM)'
+        return $text
     } catch {
+        & $logEncoding 'CP1251 (резервная)'
         return [System.Text.Encoding]::GetEncoding(1251).GetString($bytes)
     }
 }
@@ -103,6 +119,10 @@ function Read-VInstallIni {
         })
     }
 
+    if (Get-Command Write-VInstallLog -ErrorAction SilentlyContinue) {
+        Write-VInstallLog -Message ("INI разобран: {0}; секций: {1}; записей с Name и Patch: {2}" -f $Path, $rawEntries.Count, $result.Count)
+    }
+
     return @($result)
 }
 
@@ -128,6 +148,9 @@ function Resolve-VInstallPatchPath {
     try {
         return [System.IO.Path]::GetFullPath($resolved)
     } catch {
+        if (Get-Command Write-VInstallLog -ErrorAction SilentlyContinue) {
+            Write-VInstallLog -Message ("Не удалось нормализовать путь Patch «{0}»: {1}" -f $Patch, $_.Exception.Message) -Level 'WARN'
+        }
         return $resolved
     }
 }

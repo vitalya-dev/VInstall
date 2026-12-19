@@ -117,9 +117,21 @@ function Invoke-MenuAction {
     )
 
     Write-VInstallLog -Message ("Запуск действия: {0}" -f $Title)
-    $result = & $Action
+    $actionStartedAt = Get-Date
+    $result = $null
+    try {
+        $result = & $Action
+    } catch {
+        Write-VInstallErrorLog -Context ("Исключение при выполнении действия: {0}" -f $Title) -ErrorRecord $_
+        throw
+    }
+    $actionDuration = (Get-Date) - $actionStartedAt
     if ($null -ne $result) {
+        Write-VInstallLog -Message ("Действие «{0}» вернуло результат: Name={1}; Ok={2}; Error={3}; ExitCode={4}; Skipped={5}; RebootHint={6}; длительность: {7}" -f `
+            $Title, $result.Name, $result.Ok, $result.Error, $result.ExitCode, $result.Skipped, $result.RebootHint, $actionDuration.ToString('hh\:mm\:ss'))
         Show-VInstallResult -Result $result
+    } else {
+        Write-VInstallLog -Message ("Действие «{0}» завершено без результата (обычно фоновый запуск); длительность: {1}" -f $Title, $actionDuration.ToString('hh\:mm\:ss'))
     }
 }
 
@@ -134,19 +146,27 @@ function Get-ProgramItems {
 
     $exes = @(Get-ChildItem -LiteralPath $softwareDir -Filter '*.exe' -File -ErrorAction SilentlyContinue | Sort-Object Name)
     if ($exes.Count -eq 0) {
+        Write-VInstallLog -Message ("Сканирование software: EXE не найдены в {0}" -f $softwareDir) -Level 'WARN'
         return @()
     }
 
     $entries = @()
+    $iniText = 'файл не найден'
     if (Test-Path -LiteralPath $script:IniPath -PathType Leaf) {
         try {
             $entries = @(Read-VInstallIni -Path $script:IniPath)
+            $iniText = "записей: $($entries.Count)"
         } catch {
+            $iniText = "ошибка чтения: $($_.Exception.Message)"
             Write-Host ("[ОШИБКА] Не удалось прочитать minst.ini: {0}" -f $_.Exception.Message) -ForegroundColor Red
+            Write-VInstallErrorLog -Context ("Не удалось прочитать minst.ini: {0}" -f $script:IniPath) -ErrorRecord $_
         }
     } else {
         Write-Host ("[ВНИМАНИЕ] Файл не найден: {0}" -f $script:IniPath) -ForegroundColor Yellow
+        Write-VInstallLog -Message ("Файл INI не найден: {0}" -f $script:IniPath) -Level 'WARN'
     }
+
+    Write-VInstallLog -Message ("Сканирование software: {0}; EXE: {1}; INI: {2} ({3})" -f $softwareDir, $exes.Count, $script:IniPath, $iniText)
 
     $items = New-Object System.Collections.ArrayList
     foreach ($exe in $exes) {
@@ -157,6 +177,10 @@ function Get-ProgramItems {
             'NoKey'     { '[ключ не задан]' }
             default     { '[ключ не найден]' }
         }
+
+        $keySummary = @($match.Keys | ForEach-Object { if ([string]::IsNullOrWhiteSpace($_)) { '(пусто)' } else { $_ } }) -join ' | '
+        Write-VInstallLog -Message ("Сопоставление: {0}; статус: {1}; записей INI: {2}; уникальных ключей: {3}; ключи: {4}" -f `
+            $exe.Name, $match.Status, @($match.Entries).Count, @($match.Keys).Count, $(if ($keySummary) { $keySummary } else { '(нет)' }))
 
         [void]$items.Add([pscustomobject]@{
             Exe         = $exe
@@ -196,19 +220,28 @@ function Select-VInstallVariant {
     for ($i = 0; $i -lt $variants.Count; $i++) {
         Write-Host (" {0,2}. {1}" -f ($i + 1), $variants[$i].Name)
         Write-Host ("      Ключ: {0}" -f $variants[$i].Key) -ForegroundColor DarkGray
+        Write-VInstallLog -Message ("Выбор варианта ключа: вариант {0} — {1}; ключ: {2}; Id: {3}" -f ($i + 1), $variants[$i].Name, $variants[$i].Key, $variants[$i].Id)
     }
     Write-Host '  0. Отмена'
 
     while ($true) {
         $answer = Read-VInstallChoice -Prompt 'Выбери вариант' -MaxIndex $variants.Count
-        if ($null -eq $answer) { return $null }
-        if ($answer.Trim() -eq '0') { return $null }
+        if ($null -eq $answer) {
+            Write-VInstallLog -Message 'Выбор варианта ключа: ввод недоступен, отмена.'
+            return $null
+        }
+        if ($answer.Trim() -eq '0') {
+            Write-VInstallLog -Message 'Выбор варианта ключа: отменено пользователем.'
+            return $null
+        }
 
         $index = 0
         if ([int]::TryParse($answer, [ref]$index) -and $index -ge 1 -and $index -le $variants.Count) {
+            Write-VInstallLog -Message ("Выбор варианта ключа: выбран вариант {0} — {1}; ключ: {2}" -f $index, $variants[$index - 1].Name, $variants[$index - 1].Key)
             return $variants[$index - 1]
         }
         Write-Host 'Неверный выбор.' -ForegroundColor Red
+        Write-VInstallLog -Message ("Выбор варианта ключа: неверный ввод «{0}»" -f $answer) -Level 'WARN'
     }
 }
 
@@ -222,25 +255,33 @@ function Invoke-ProgramInstallation {
     $arguments = ''
     $displayName = $Item.DisplayName
 
+    Write-VInstallLog -Message ("Установка программы: {0}; файл: {1}; статус ключа: {2}; записей INI: {3}" -f $Item.Exe.Name, $Item.Exe.FullName, $match.Status, @($match.Entries).Count)
+
     switch ($match.Status) {
         'Found' {
             $entry = $match.Entries | Where-Object { -not [string]::IsNullOrWhiteSpace($_.Key) } | Select-Object -First 1
             $arguments = $entry.Key
             $displayName = $entry.Name
+            Write-VInstallLog -Message ("Выбран ключ из INI: запись «{0}»; Id: {1}; ключ: {2}" -f $entry.Name, $entry.Id, $entry.Key)
         }
         'Ambiguous' {
             $entry = Select-VInstallVariant -Match $match
-            if ($null -eq $entry) { return }
+            if ($null -eq $entry) {
+                Write-VInstallLog -Message ("Установка программы {0} отменена (вариант не выбран)." -f $Item.Exe.Name)
+                return
+            }
             $arguments = $entry.Key
             $displayName = $entry.Name
         }
         'NoKey' {
             Write-Host ''
             Write-Host '[ВНИМАНИЕ] В minst.ini для этого файла не задан ключ тихой установки. Запуск без аргументов.' -ForegroundColor Yellow
+            Write-VInstallLog -Message ("Для {0} в INI нет ключа (NoKey) — запуск без аргументов." -f $Item.Exe.Name) -Level 'WARN'
         }
         default {
             Write-Host ''
             Write-Host '[ВНИМАНИЕ] Запись в minst.ini не найдена. Тихий ключ неизвестен. Запуск без аргументов.' -ForegroundColor Yellow
+            Write-VInstallLog -Message ("Для {0} запись в INI не найдена (NotFound) — запуск без аргументов." -f $Item.Exe.Name) -Level 'WARN'
         }
     }
 
@@ -257,6 +298,8 @@ function Invoke-ProgramInstallation {
         -WorkingDirectory (Split-Path -Parent $Item.Exe.FullName) `
         -DisplayName $displayName
 
+    Write-VInstallLog -Message ("Результат ручной установки {0}: Ok={1}; Error={2}; ExitCode={3}; длительность: {4}; RebootHint={5}" -f `
+        $Item.Exe.Name, $result.Ok, $result.Error, $result.ExitCode, $result.Duration, $result.RebootHint)
     Show-VInstallResult -Result $result
 }
 
@@ -291,7 +334,8 @@ function Invoke-AllProgramInstallations {
 
     Write-Host ''
 
-    Write-VInstallLog -Message 'Старт установки всех программ из software'
+    Write-VInstallLog -Message ("Старт установки всех программ из software. Всего: {0}; с ключом: {1}; с несколькими ключами: {2}; без ключа: {3}" -f `
+        $items.Count, $readyCount, $ambiguousCount, $noKeyItems.Count)
 
     $installed = 0
     $failed = 0
@@ -310,6 +354,7 @@ function Invoke-AllProgramInstallations {
             $entry = $item.Match.Entries | Where-Object { -not [string]::IsNullOrWhiteSpace($_.Key) } | Select-Object -First 1
             $arguments = $entry.Key
             $displayName = $entry.Name
+            Write-VInstallLog -Message ("Установка всех: {0}; запись INI: {1}; ключ: {2}" -f $item.Exe.Name, $entry.Name, $entry.Key)
         } elseif ($item.Match.Status -eq 'Ambiguous') {
             Write-Host ''
             Write-Host ("[ВЫБОР] {0}: в minst.ini несколько разных ключей." -f $item.DisplayName) -ForegroundColor Yellow
@@ -350,8 +395,11 @@ function Invoke-AllProgramInstallations {
 
         if ($result.Ok) {
             $installed++
+            Write-VInstallLog -Message ("Установка всех: {0} завершена; код: {1}; длительность: {2}; RebootHint={3}" -f `
+                $item.Exe.Name, $result.ExitCode, $result.Duration, $result.RebootHint)
         } else {
             $failed++
+            Write-VInstallLog -Message ("Установка всех: ошибка запуска {0}: {1}" -f $item.Exe.Name, $result.Error) -Level 'ERROR'
             Write-Host '[ВНИМАНИЕ] Ошибка установки, продолжаю со следующей программой.' -ForegroundColor Yellow
         }
 
@@ -379,6 +427,7 @@ function Invoke-AllProgramInstallations {
 }
 
 function Show-ProgramMenu {
+    Write-VInstallLog -Message 'Открыто меню установки программ.'
     while ($true) {
         Clear-Host
         Write-Host '==================================================='
@@ -389,6 +438,7 @@ function Show-ProgramMenu {
         $items = @(Get-ProgramItems)
         if ($items.Count -eq 0) {
             Write-Host 'В папке software/ нет EXE-файлов.' -ForegroundColor Yellow
+            Write-VInstallLog -Message 'Меню установки программ: EXE не найдены, возврат в главное меню.' -Level 'WARN'
             return
         }
 
@@ -402,13 +452,20 @@ function Show-ProgramMenu {
         Write-Host '  0. Назад'
         Write-Host ''
         $answer = Read-VInstallChoice -Prompt 'Выбери программу' -MaxIndex $items.Count
-        if ($null -eq $answer) { return }
+        if ($null -eq $answer) {
+            Write-VInstallLog -Message 'Меню установки программ: ввод недоступен, возврат в главное меню.'
+            return
+        }
 
         $answerText = $answer.Trim()
 
-        if ($answerText -eq '0') { return }
+        if ($answerText -eq '0') {
+            Write-VInstallLog -Message 'Меню установки программ: выбран возврат (0).'
+            return
+        }
 
         if ($answerText -match '^(a|а)$') {
+            Write-VInstallLog -Message 'Меню установки программ: выбрана установка всех программ (A).'
             Invoke-AllProgramInstallations
             Wait-VInstallContinue
             continue
@@ -417,16 +474,19 @@ function Show-ProgramMenu {
         $index = 0
         if (-not [int]::TryParse($answerText, [ref]$index) -or $index -lt 1 -or $index -gt $items.Count) {
             Write-Host 'Неверный выбор.' -ForegroundColor Red
+            Write-VInstallLog -Message ("Меню установки программ: неверный выбор «{0}»." -f $answerText) -Level 'WARN'
             Start-Sleep -Milliseconds 700
             continue
         }
 
+        Write-VInstallLog -Message ("Меню установки программ: выбрана программа {0} — {1}." -f $index, $items[$index - 1].DisplayName)
         Invoke-ProgramInstallation -Item $items[$index - 1]
         Wait-VInstallContinue
     }
 }
 
 function Show-MainMenu {
+    Write-VInstallLog -Message 'Открыто главное меню.'
     while ($true) {
         Clear-Host
         Write-Host '==================================================='
@@ -448,7 +508,12 @@ function Show-MainMenu {
         Write-Host '==================================================='
 
         $choice = Read-VInstallChoice -Prompt 'Выбери пункт' -MaxIndex 9
-        if ($null -eq $choice) { return }
+        if ($null -eq $choice) {
+            Write-VInstallLog -Message 'Главное меню: ввод недоступен, выход.'
+            return
+        }
+
+        Write-VInstallLog -Message ("Главное меню: выбор «{0}»." -f $choice.Trim())
 
         switch ($choice.Trim()) {
             '1' {
@@ -483,14 +548,20 @@ function Show-MainMenu {
                 Wait-VInstallContinue
             }
             '9' {
-                Show-VInstallResult -Result (Invoke-AutoSetup)
+                Write-VInstallLog -Message 'Запуск автоматического режима из главного меню.'
+                $autoResult = Invoke-AutoSetup
+                Write-VInstallLog -Message ("Результат автоматического режима: Name={0}; Ok={1}; Error={2}; RebootHint={3}; длительность: {4}" -f `
+                    $autoResult.Name, $autoResult.Ok, $autoResult.Error, $autoResult.RebootHint, $autoResult.Duration)
+                Show-VInstallResult -Result $autoResult
                 Wait-VInstallContinue
             }
             '0' {
+                Write-VInstallLog -Message 'Главное меню: выбран выход (0).'
                 return
             }
             default {
                 Write-Host 'Неверный выбор.' -ForegroundColor Red
+                Write-VInstallLog -Message ("Главное меню: неверный выбор «{0}»." -f $choice.Trim()) -Level 'WARN'
                 Start-Sleep -Milliseconds 700
             }
         }

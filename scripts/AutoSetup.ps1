@@ -16,10 +16,21 @@ function Invoke-AutoSetupPrograms {
     $launchErrors = 0
     $rebootNeeded = $false
 
+    Write-VInstallLog -Message ("Авторежим: программ в software: {0} (Found: {1}, Ambiguous: {2}, NoKey: {3}, NotFound: {4})" -f `
+        $items.Count,
+        @($items | Where-Object { $_.Match.Status -eq 'Found' }).Count,
+        @($items | Where-Object { $_.Match.Status -eq 'Ambiguous' }).Count,
+        @($items | Where-Object { $_.Match.Status -eq 'NoKey' }).Count,
+        @($items | Where-Object { $_.Match.Status -eq 'NotFound' }).Count)
+
     foreach ($item in $items) {
+        Write-VInstallLog -Message ("Авторежим: разбор {0}; статус ключа: {1}; записей INI: {2}; вариантов ключей: {3}" -f `
+            $item.Exe.Name, $item.Match.Status, @($item.Match.Entries).Count, @($item.Match.Keys).Count)
+
         switch ($item.Match.Status) {
             'Found' {
                 $entry = $item.Match.Entries | Where-Object { -not [string]::IsNullOrWhiteSpace($_.Key) } | Select-Object -First 1
+                Write-VInstallLog -Message ("Авторежим: установка {0}; запись INI: {1}; ключ: {2}" -f $item.Exe.Name, $entry.Name, $entry.Key)
                 $result = Invoke-VInstallProcess `
                     -FilePath $item.Exe.FullName `
                     -Arguments $entry.Key `
@@ -30,8 +41,11 @@ function Invoke-AutoSetupPrograms {
 
                 if ($result.Ok) {
                     $launched++
+                    Write-VInstallLog -Message ("Авторежим: программа {0} завершена; код: {1}; длительность: {2}; перезагрузка: {3}" -f `
+                        $item.Exe.Name, $result.ExitCode, $result.Duration, $result.RebootHint)
                 } else {
                     $launchErrors++
+                    Write-VInstallLog -Message ("Авторежим: ошибка установки {0}: {1}" -f $item.Exe.Name, $result.Error) -Level 'ERROR'
                 }
 
                 if ($result.RebootHint) {
@@ -40,12 +54,14 @@ function Invoke-AutoSetupPrograms {
             }
             'Ambiguous' {
                 Write-Host ("[ПРОПУЩЕНО] {0}: несколько разных ключей в minst.ini." -f $item.DisplayName) -ForegroundColor Yellow
-                Write-VInstallLog -Message ("Авторежим: пропуск {0} (неоднозначные ключи)" -f $item.Exe.Name) -Level 'WARN'
+                $keyList = @($item.Match.Keys | ForEach-Object { if ([string]::IsNullOrWhiteSpace($_)) { '(пусто)' } else { $_ } }) -join ' | '
+                Write-VInstallLog -Message ("Авторежим: пропуск {0} (неоднозначные ключи: {1})" -f $item.Exe.Name, $keyList) -Level 'WARN'
                 $skipped++
             }
             default {
                 Write-Host ("[ПРОПУЩЕНО] {0}: тихий ключ не найден." -f $item.DisplayName) -ForegroundColor Yellow
-                Write-VInstallLog -Message ("Авторежим: пропуск {0} (ключ не найден)" -f $item.Exe.Name) -Level 'WARN'
+                Write-VInstallLog -Message ("Авторежим: пропуск {0} (ключ не найден; статус: {1}; записей INI: {2})" -f `
+                    $item.Exe.Name, $item.Match.Status, @($item.Match.Entries).Count) -Level 'WARN'
                 $skipped++
             }
         }
@@ -136,34 +152,46 @@ function Wait-VInstallOfficeInstalled {
         [int]$IntervalSeconds = 10
     )
 
-    $deadline = (Get-Date).AddSeconds($MaxSeconds)
+    $waitStarted = Get-Date
+    $deadline = $waitStarted.AddSeconds($MaxSeconds)
     $announced = $false
+    $lastLoggedState = ''
+    $lastStateLogAt = [DateTime]::MinValue
+
+    Write-VInstallLog -Message ("Авторежим: ожидание завершения установки Office; максимально {0} сек., интервал проверки {1} сек." -f $MaxSeconds, $IntervalSeconds)
 
     while ($true) {
         $setupRunning = Test-VInstallOfficeSetupRunning
         $installed = Test-VInstallOfficeInstalled
         $shortcutsReady = if ($installed) { Test-VInstallOfficeShortcutsReady } else { $false }
+        $elapsed = [int]((Get-Date) - $waitStarted).TotalSeconds
+        $stateText = "установщик запущен: $setupRunning; Office установлен: $installed; ярлыки Office: $shortcutsReady"
+
+        if ($elapsed -eq 0 -or $stateText -ne $lastLoggedState -or ((Get-Date) - $lastStateLogAt).TotalSeconds -ge 60) {
+            Write-VInstallLog -Message ("Авторежим: проверка Office (прошло {0} сек.): {1}" -f $elapsed, $stateText)
+            $lastLoggedState = $stateText
+            $lastStateLogAt = Get-Date
+        }
 
         if (-not $setupRunning -and $installed -and $shortcutsReady) {
-            if ($announced) {
-                Write-VInstallLog -Message 'Авторежим: установка Office завершена, установщик не запущен, Office и его ярлыки найдены.'
-            }
+            Write-VInstallLog -Message ("Авторежим: ожидание Office завершено успешно за {0} сек.: {1}" -f $elapsed, $stateText)
             return $true
         }
 
         if (-not $announced) {
             if ($setupRunning -or $installed) {
                 Write-Host '  Office ещё устанавливается. Жду завершения установки...' -ForegroundColor Yellow
-                Write-VInstallLog -Message 'Авторежим: установка Office ещё идёт, ожидание завершения.'
+                Write-VInstallLog -Message ("Авторежим: установка Office ещё идёт ({0}), ожидание завершения." -f $stateText)
             } else {
                 Write-Host '  Office ещё не найден. Жду окончания установки...' -ForegroundColor Yellow
-                Write-VInstallLog -Message 'Авторежим: Office пока не найден, ожидание завершения установки.' -Level 'WARN'
+                Write-VInstallLog -Message ("Авторежим: Office пока не найден ({0}), ожидание завершения установки." -f $stateText) -Level 'WARN'
             }
             $announced = $true
         }
 
         $remaining = [int](($deadline - (Get-Date)).TotalSeconds)
         if ($remaining -le 0) {
+            Write-VInstallLog -Message ("Авторежим: истекло время ожидания Office ({0} сек.): {1}" -f $MaxSeconds, $stateText) -Level 'WARN'
             return $false
         }
 
@@ -208,12 +236,15 @@ function Wait-VInstallInternetConnection {
     )
 
     if (Test-VInstallInternetConnection) {
+        Write-VInstallLog -Message 'Авторежим: интернет доступен сразу.'
         return $true
     }
 
     Write-Host '  Интернет недоступен. Жду подключения...' -ForegroundColor Yellow
+    Write-VInstallLog -Message ("Авторежим: интернет недоступен, ожидание до {0} сек. (интервал проверки {1} сек.)." -f $MaxSeconds, $IntervalSeconds) -Level 'WARN'
 
     $deadline = (Get-Date).AddSeconds($MaxSeconds)
+    $checkNumber = 0
     while ((Get-Date) -lt $deadline) {
         $remaining = [int](($deadline - (Get-Date)).TotalSeconds)
         if ($remaining -le 0) { break }
@@ -222,12 +253,16 @@ function Wait-VInstallInternetConnection {
         $sleepSeconds = [int][Math]::Min($IntervalSeconds, [Math]::Max(1, $remaining))
         Start-Sleep -Seconds $sleepSeconds
 
+        $checkNumber++
         if (Test-VInstallInternetConnection) {
             Write-Host '  Интернет появился.' -ForegroundColor Green
+            Write-VInstallLog -Message ("Авторежим: интернет появился (проверка {0})." -f $checkNumber)
             return $true
         }
+        Write-VInstallLog -Message ("Авторежим: проверка интернета {0}: сети пока нет." -f $checkNumber)
     }
 
+    Write-VInstallLog -Message ("Авторежим: интернет не появился за {0} сек. (проверок: {1})." -f $MaxSeconds, $checkNumber) -Level 'WARN'
     return $false
 }
 
@@ -236,10 +271,12 @@ function Invoke-AutoSetupActivationStage {
         Перед активацией ждём Office и интернет.
         Отсутствие Office не отменяет активацию: это значит, что установка ещё идёт.
     #>
+    Write-VInstallLog -Message 'Авторежим: этап активации — ожидание Office и интернета.'
     $officeOk = Wait-VInstallOfficeInstalled -MaxSeconds 900 -IntervalSeconds 10
 
     if ($officeOk) {
         Write-Host '  Office: найден' -ForegroundColor DarkGray
+        Write-VInstallLog -Message 'Авторежим: ожидание Office завершено успешно.'
     } else {
         Write-Host '[ВНИМАНИЕ] Office не найден после ожидания 15 минут. Активацию запускаем всё равно.' -ForegroundColor Yellow
         Write-VInstallLog -Message 'Авторежим: Office не найден после ожидания 15 минут; активация запускается всё равно.' -Level 'WARN'
@@ -252,10 +289,17 @@ function Invoke-AutoSetupActivationStage {
         Write-VInstallLog -Message 'Авторежим: интернет недоступен после ожидания 5 минут; активация запускается всё равно.' -Level 'WARN'
     } else {
         Write-Host '  Интернет: доступен' -ForegroundColor DarkGray
+        Write-VInstallLog -Message 'Авторежим: ожидание интернета завершено успешно.'
     }
 
-    Write-VInstallLog -Message 'Авторежим: ожидание перед активацией завершено, запускаю MAS.'
-    return Invoke-Activation -Mode Run
+    Write-VInstallLog -Message ("Авторежим: ожидание перед активацией завершено (Office: {0}; интернет: {1}), запускаю MAS." -f $officeOk, $internetOk)
+    $activationResult = Invoke-Activation -Mode Run
+    if ($null -eq $activationResult) {
+        Write-VInstallLog -Message 'Авторежим: MAS запущен в фоне.'
+    } else {
+        Write-VInstallLog -Message ("Авторежим: результат запуска MAS: Ok={0}; Error={1}" -f $activationResult.Ok, $activationResult.Error) -Level $(if ($activationResult.Ok) { 'INFO' } else { 'ERROR' })
+    }
+    return $activationResult
 }
 
 function Invoke-AutoSetup {
@@ -284,45 +328,64 @@ function Invoke-AutoSetup {
         [pscustomobject]@{ Number = 7; Title = 'Ярлыки и значки'; Action = { Invoke-Shortcuts }; BackgroundLaunch = $false }
     )
 
-    Write-VInstallLog -Message 'Старт автоматического режима (все этапы)'
+    $autoStartedAt = Get-Date
+    Write-VInstallLog -Message ("Старт автоматического режима (все этапы). Этапов: {0}" -f $stages.Count)
+    foreach ($stage in $stages) {
+        Write-VInstallLog -Message ("Авторежим: план этапа {0}: {1}; фоновый запуск: {2}" -f $stage.Number, $stage.Title, $stage.BackgroundLaunch)
+    }
 
     $completed = 0
+    $failed = 0
     foreach ($stage in $stages) {
+        $stageStartedAt = Get-Date
         Write-Host ''
         Write-Host ("--- Этап {0}: {1} ---" -f $stage.Number, $stage.Title) -ForegroundColor Cyan
         Write-VInstallLog -Message ("Авторежим: этап {0} — {1}" -f $stage.Number, $stage.Title)
 
-        $stageResult = & $stage.Action
+        $stageResult = $null
+        try {
+            $stageResult = & $stage.Action
+        } catch {
+            Write-VInstallErrorLog -Context ("Авторежим: исключение на этапе {0} ({1})" -f $stage.Number, $stage.Title) -ErrorRecord $_
+            $stageResult = New-VInstallResult -Name $stage.Title -Ok $false -Error $_.Exception.Message -Duration ((Get-Date) - $stageStartedAt)
+        }
+        $stageDuration = (Get-Date) - $stageStartedAt
 
         if ($null -eq $stageResult -and $stage.BackgroundLaunch) {
             # Успешный фоновый запуск не возвращает результат — это не ошибка этапа.
-            Write-VInstallLog -Message ("Авторежим: этап {0} запущен в фоне, ожидание результата не требуется" -f $stage.Title)
+            Write-VInstallLog -Message ("Авторежим: этап {0} запущен в фоне, ожидание результата не требуется; длительность: {1}" -f $stage.Title, $stageDuration.ToString('hh\:mm\:ss'))
             $completed++
             continue
         }
 
         if ($null -eq $stageResult) {
             $stageResult = New-VInstallResult -Name $stage.Title -Ok $false -Error 'Этап не вернул результат'
+            Write-VInstallLog -Message ("Авторежим: этап {0} не вернул результат" -f $stage.Title) -Level 'ERROR'
         }
 
         Show-VInstallResult -Result $stageResult
 
+        Write-VInstallLog -Message ("Авторежим: итог этапа {0} ({1}): Ok={2}; Error={3}; ExitCode={4}; Skipped={5}; RebootHint={6}; длительность: {7}" -f `
+            $stage.Number, $stage.Title, $stageResult.Ok, $stageResult.Error, $stageResult.ExitCode, $stageResult.Skipped, $stageResult.RebootHint, $stageDuration.ToString('hh\:mm\:ss'))
+
         if (-not $stageResult.Ok) {
+            $failed++
             Write-Host '[ВНИМАНИЕ] Этап завершился с ошибкой, продолжаю выполнение сценария.' -ForegroundColor Yellow
-            Write-VInstallLog -Message ("Авторежим: ошибка на этапе {0}, продолжаю" -f $stage.Title) -Level 'WARN'
+            Write-VInstallLog -Message ("Авторежим: ошибка на этапе {0} ({1}): {2}; продолжаю" -f $stage.Number, $stage.Title, $stageResult.Error) -Level 'WARN'
         }
 
         if ($stageResult.RebootHint) {
             Write-Host ''
             Write-Host '[ВНИМАНИЕ] Установщик сообщил, что требуется перезагрузка.' -ForegroundColor Yellow
             Write-Host 'Автоматический режим остановлен, чтобы не продолжать без перезагрузки.' -ForegroundColor Yellow
-            Write-VInstallLog -Message ("Авторежим остановлен: требуется перезагрузка после этапа {0}" -f $stage.Title) -Level 'WARN'
-            return New-VInstallResult -Name 'Автоматический режим' -Ok $true -RebootHint $true
+            Write-VInstallLog -Message ("Авторежим остановлен: требуется перезагрузка после этапа {0} ({1})" -f $stage.Number, $stage.Title) -Level 'WARN'
+            return New-VInstallResult -Name 'Автоматический режим' -Ok $true -RebootHint $true -Duration ((Get-Date) - $autoStartedAt)
         }
 
         $completed++
     }
 
-    Write-VInstallLog -Message ("Авторежим завершён. Выполнено этапов: {0}" -f $completed)
-    return New-VInstallResult -Name ("Автоматический режим завершён (выполнено этапов: {0})" -f $completed) -Ok $true
+    $autoDuration = (Get-Date) - $autoStartedAt
+    Write-VInstallLog -Message ("Авторежим завершён. Выполнено этапов: {0}; с ошибками: {1}; длительность: {2}" -f $completed, $failed, $autoDuration.ToString('hh\:mm\:ss'))
+    return New-VInstallResult -Name ("Автоматический режим завершён (выполнено этапов: {0})" -f $completed) -Ok $true -Duration $autoDuration
 }
