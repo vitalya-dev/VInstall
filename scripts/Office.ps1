@@ -40,11 +40,60 @@ function Get-VInstallOfficeClientFolder {
     return $null
 }
 
-function Test-VInstallOfficeSetupRunning {
+function Get-VInstallOfficeConfigurationPaths {
     <#
-        Проверяет, идёт ли ещё установка/переустановка Office.
-        Setup.exe из integrations/Office после старта передаёт работу Click-to-Run и может быстро завершиться,
-        поэтому дополнительно проверяем процессы Click-to-Run и признак незавершённого streaming.
+        Пути ключа Click-to-Run: 64-битный Office пишет в HKLM:\SOFTWARE,
+        32-битный — в HKLM:\SOFTWARE\WOW6432Node.
+    #>
+    return @(
+        'HKLM:\SOFTWARE\Microsoft\Office\ClickToRun\Configuration'
+        'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Office\ClickToRun\Configuration'
+    )
+}
+
+function Test-VInstallOfficeConfigurationReady {
+    <#
+        Признаки завершённой установки по данным Click-to-Run:
+        StreamingFinished = True и непустой VersionToReport.
+        Пока установка идёт, этих значений либо нет, либо StreamingFinished = False.
+        Установщик с ISO после этого ещё показывает окно «Office установлен — Закрыть»,
+        но сама установка уже завершена.
+    #>
+    foreach ($configPath in @(Get-VInstallOfficeConfigurationPaths)) {
+        try {
+            $configuration = Get-ItemProperty -LiteralPath $configPath -ErrorAction Stop
+        } catch {
+            continue
+        }
+
+        $streamingFinished = ''
+        if ($null -ne $configuration.PSObject.Properties['StreamingFinished']) {
+            $streamingFinished = [string]$configuration.StreamingFinished
+        }
+        $version = ''
+        if ($null -ne $configuration.PSObject.Properties['VersionToReport']) {
+            $version = [string]$configuration.VersionToReport
+        }
+
+        if ($streamingFinished -ine 'True' -and $streamingFinished -ne '1') {
+            continue
+        }
+        if ([string]::IsNullOrWhiteSpace($version)) {
+            continue
+        }
+
+        return $true
+    }
+
+    return $false
+}
+
+function Get-VInstallOfficeSetupProcesses {
+    <#
+        Возвращает процессы установщика Office, относящиеся к integrations/Office и Click-to-Run.
+        Для каждого процесса отдаёт PID, имя, путь и суммарное время ЦП (KernelModeTime + UserModeTime).
+        Время ЦП нужно, чтобы отличить идущую установку от окна «Office установлен — Закрыть»,
+        которое висит без нагрузки и ждёт нажатия кнопки.
     #>
     $officeDir = Join-Path $script:ProjectRoot 'integrations\Office'
     $officePrefix = [System.IO.Path]::GetFullPath($officeDir).TrimEnd('\') + '\'
@@ -55,36 +104,42 @@ function Test-VInstallOfficeSetupRunning {
         $clickToRunPrefix = [System.IO.Path]::GetFullPath($clickToRunDir).TrimEnd('\') + '\'
     }
 
-    $processes = @()
+    $rawProcesses = @()
     try {
-        $processes = @(Get-CimInstance -ClassName Win32_Process `
-            -Filter "Name = 'Setup.exe' OR Name = 'OfficeSetup.exe' OR Name = 'OfficeC2RClient.exe'" `
+        $rawProcesses = @(Get-CimInstance -ClassName Win32_Process `
+            -Filter "Name = 'Setup.exe' OR Name = 'Setup32.exe' OR Name = 'Setup64.exe' OR Name = 'OfficeSetup.exe' OR Name = 'OfficeC2RClient.exe'" `
             -ErrorAction Stop)
     } catch {
-        $processes = @(Get-Process -Name 'Setup', 'OfficeSetup', 'OfficeC2RClient' -ErrorAction SilentlyContinue)
+        $rawProcesses = @(Get-Process -Name 'Setup', 'Setup32', 'Setup64', 'OfficeSetup', 'OfficeC2RClient' -ErrorAction SilentlyContinue)
     }
 
-    foreach ($process in $processes) {
+    $result = @()
+    foreach ($process in $rawProcesses) {
+        $processId = 0
         $name = ''
+        $path = $null
+        $cpuTicks = [int64]0
+
         try {
-            $name = [System.IO.Path]::GetFileNameWithoutExtension([string]$process.Name)
+            if ($process.PSObject.Properties['ProcessId']) {
+                $processId = [int]$process.ProcessId
+                $name = [System.IO.Path]::GetFileNameWithoutExtension([string]$process.Name)
+                $path = [string]$process.ExecutablePath
+                if ($process.PSObject.Properties['KernelModeTime'] -and $process.PSObject.Properties['UserModeTime']) {
+                    $cpuTicks = [int64]$process.KernelModeTime + [int64]$process.UserModeTime
+                }
+            } else {
+                $processId = [int]$process.Id
+                $name = [string]$process.ProcessName
+                $path = [string]$process.Path
+                $cpuTicks = [int64]$process.TotalProcessorTime.Ticks
+            }
         } catch {
-            $name = ''
+            continue
         }
 
         if ($name -ieq 'OfficeC2RClient' -or $name -ieq 'OfficeSetup') {
-            return $true
-        }
-
-        $path = $null
-        try {
-            if ($process.PSObject.Properties['ExecutablePath']) {
-                $path = [string]$process.ExecutablePath
-            }
-            if ([string]::IsNullOrWhiteSpace($path) -and $process.PSObject.Properties['Path']) {
-                $path = [string]$process.Path
-            }
-        } catch {
+            $result += [pscustomobject]@{ ProcessId = $processId; Name = $name; Path = $path; CpuTicks = $cpuTicks }
             continue
         }
 
@@ -92,27 +147,95 @@ function Test-VInstallOfficeSetupRunning {
 
         try {
             $fullPath = [System.IO.Path]::GetFullPath($path)
-            if ($fullPath.StartsWith($officePrefix, [System.StringComparison]::OrdinalIgnoreCase)) {
-                return $true
-            }
-            if ($null -ne $clickToRunPrefix -and $fullPath.StartsWith($clickToRunPrefix, [System.StringComparison]::OrdinalIgnoreCase)) {
-                return $true
+            if ($fullPath.StartsWith($officePrefix, [System.StringComparison]::OrdinalIgnoreCase) -or
+                ($null -ne $clickToRunPrefix -and $fullPath.StartsWith($clickToRunPrefix, [System.StringComparison]::OrdinalIgnoreCase))) {
+                $result += [pscustomobject]@{ ProcessId = $processId; Name = $name; Path = $path; CpuTicks = $cpuTicks }
             }
         } catch {
             continue
         }
     }
 
-    try {
-        $configuration = Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Office\ClickToRun\Configuration' -ErrorAction Stop
+    return $result
+}
+
+function Close-VInstallOfficeSetupWindow {
+    <#
+        Установщик Office с ISO после завершения установки показывает окно
+        «Office установлен — Закрыть» и не завершается, пока его не закроют.
+        Сначала закрываем главное окно процесса, если оно не закрылось за 10 секунд — завершаем процесс.
+        Вызывать только после того, как установка Office подтверждена.
+    #>
+    $processes = @(Get-VInstallOfficeSetupProcesses)
+    if ($processes.Count -eq 0) {
+        return $true
+    }
+
+    Write-VInstallLog -Message ("Office: закрываю окно завершения установщика; процессов: {0}; PID: {1}" -f `
+        $processes.Count, (($processes | ForEach-Object { $_.ProcessId }) -join ', '))
+
+    foreach ($item in $processes) {
+        try {
+            $process = Get-Process -Id $item.ProcessId -ErrorAction Stop
+            if ($process.MainWindowHandle -ne [IntPtr]::Zero) {
+                [void]$process.CloseMainWindow()
+            }
+        } catch {
+            Write-VInstallLog -Message ("Office: не удалось закрыть окно процесса PID {0}: {1}" -f $item.ProcessId, $_.Exception.Message) -Level 'WARN'
+        }
+    }
+
+    $deadline = (Get-Date).AddSeconds(10)
+    while ((Get-Date) -lt $deadline) {
+        if (@(Get-VInstallOfficeSetupProcesses).Count -eq 0) {
+            Write-VInstallLog -Message 'Office: окно завершения установщика закрыто.'
+            return $true
+        }
+        Start-Sleep -Seconds 1
+    }
+
+    foreach ($item in @(Get-VInstallOfficeSetupProcesses)) {
+        try {
+            Stop-Process -Id $item.ProcessId -Force -ErrorAction Stop
+            Write-VInstallLog -Message ("Office: процесс установщика PID {0} завершён принудительно." -f $item.ProcessId) -Level 'WARN'
+        } catch {
+            Write-VInstallLog -Message ("Office: не удалось завершить процесс PID {0}: {1}" -f $item.ProcessId, $_.Exception.Message) -Level 'WARN'
+        }
+    }
+
+    Start-Sleep -Seconds 2
+    if (@(Get-VInstallOfficeSetupProcesses).Count -eq 0) {
+        Write-VInstallLog -Message 'Office: окно завершения установщика закрыто.'
+        return $true
+    }
+
+    Write-VInstallLog -Message 'Office: окно завершения установщика не удалось закрыть.' -Level 'WARN'
+    return $false
+}
+
+function Test-VInstallOfficeSetupRunning {
+    <#
+        Проверяет, идёт ли ещё установка/переустановка Office.
+        Setup.exe из integrations/Office после старта передаёт работу Click-to-Run и может быстро завершиться,
+        поэтому дополнительно проверяем процессы Click-to-Run и признак незавершённого streaming.
+    #>
+    if (@(Get-VInstallOfficeSetupProcesses).Count -gt 0) {
+        return $true
+    }
+
+    foreach ($configPath in @(Get-VInstallOfficeConfigurationPaths)) {
+        try {
+            $configuration = Get-ItemProperty -LiteralPath $configPath -ErrorAction Stop
+        } catch {
+            continue
+        }
+
         if ($null -ne $configuration.PSObject.Properties['StreamingFinished']) {
             $streamingFinished = [string]$configuration.StreamingFinished
             if ($streamingFinished -ieq 'False' -or $streamingFinished -eq '0') {
                 return $true
             }
         }
-    } catch {
-        # Ключа Click-to-Run может не быть — значит, установка не идёт.
     }
 
     return $false

@@ -144,8 +144,17 @@ function Wait-VInstallOfficeInstalled {
         Ждёт, пока Office действительно установится.
         Нужно для авторежима: установка идёт в фоне, а записи в реестре и файлы Office
         могут остаться от прошлой установки или появиться ещё до окончания.
-        Установка считается завершённой, когда не видно процессов установщика Office
-        (Setup.exe, Click-to-Run), Office определяется в системе и есть его ярлыки в меню «Пуск».
+
+        Установка считается завершённой, когда:
+        1) процессов установщика нет, Office определяется в системе и есть ярлыки в меню «Пуск»;
+        2) либо установка уже завершена по данным Click-to-Run (StreamingFinished = True и VersionToReport),
+           Office и ярлыки на месте, а процессы установщика не расходуют ЦП не меньше 20 сек. — значит,
+           висит окно «Office установлен — Закрыть»; окно закрывается автоматически;
+        3) либо запасной вариант: процессов установщика нет по ЦП не меньше 60 сек. при установленном Office
+           и готовых ярлыках (на случай, если Click-to-Run не оставил ожидаемых значений в реестре).
+
+        Простой определяется по времени ЦП процессов, а не по проценту загрузки:
+        процесс, который показывает окно и ждёт кнопку, не увеличивает KernelModeTime/UserModeTime.
     #>
     param(
         [int]$MaxSeconds = 900,
@@ -157,15 +166,51 @@ function Wait-VInstallOfficeInstalled {
     $announced = $false
     $lastLoggedState = ''
     $lastStateLogAt = [DateTime]::MinValue
+    $dialogCloseIdleSeconds = 20
+    $idleFallbackSeconds = 60
+    # Прирост времени ЦП меньше 0.1 сек. считаем шумом.
+    $cpuActiveThresholdTicks = [int64](0.1 * [TimeSpan]::TicksPerSecond)
+    $cpuSamples = @{}
 
     Write-VInstallLog -Message ("Авторежим: ожидание завершения установки Office; максимально {0} сек., интервал проверки {1} сек." -f $MaxSeconds, $IntervalSeconds)
 
     while ($true) {
+        $setupProcesses = @(Get-VInstallOfficeSetupProcesses)
         $setupRunning = Test-VInstallOfficeSetupRunning
         $installed = Test-VInstallOfficeInstalled
         $shortcutsReady = if ($installed) { Test-VInstallOfficeShortcutsReady } else { $false }
+        $configurationReady = if ($installed) { Test-VInstallOfficeConfigurationReady } else { $false }
+
+        $now = Get-Date
+        $idleSeconds = 0.0
+        if ($setupProcesses.Count -gt 0) {
+            $newSamples = @{}
+            $minIdle = [double]::MaxValue
+            foreach ($item in $setupProcesses) {
+                $sampleKey = [string]$item.ProcessId
+                $since = $now
+                if ($cpuSamples.ContainsKey($sampleKey)) {
+                    $previous = $cpuSamples[$sampleKey]
+                    if ($item.CpuTicks -gt ($previous.CpuTicks + $cpuActiveThresholdTicks)) {
+                        $since = $now
+                    } else {
+                        $since = $previous.Since
+                    }
+                }
+                $newSamples[$sampleKey] = [pscustomobject]@{ CpuTicks = $item.CpuTicks; Since = $since }
+                $itemIdle = ($now - $since).TotalSeconds
+                if ($itemIdle -lt $minIdle) {
+                    $minIdle = $itemIdle
+                }
+            }
+            $cpuSamples = $newSamples
+            $idleSeconds = $minIdle
+        } else {
+            $cpuSamples = @{}
+        }
+
         $elapsed = [int]((Get-Date) - $waitStarted).TotalSeconds
-        $stateText = "установщик запущен: $setupRunning; Office установлен: $installed; ярлыки Office: $shortcutsReady"
+        $stateText = "установщик запущен: $setupRunning; Office установлен: $installed; ярлыки Office: $shortcutsReady; признаки завершения Click-to-Run: $configurationReady; простой установщика: $([int]$idleSeconds) сек."
 
         if ($elapsed -eq 0 -or $stateText -ne $lastLoggedState -or ((Get-Date) - $lastStateLogAt).TotalSeconds -ge 60) {
             Write-VInstallLog -Message ("Авторежим: проверка Office (прошло {0} сек.): {1}" -f $elapsed, $stateText)
@@ -175,6 +220,17 @@ function Wait-VInstallOfficeInstalled {
 
         if (-not $setupRunning -and $installed -and $shortcutsReady) {
             Write-VInstallLog -Message ("Авторежим: ожидание Office завершено успешно за {0} сек.: {1}" -f $elapsed, $stateText)
+            return $true
+        }
+
+        # Установка уже завершена, но висит окно «Office установлен — Закрыть», которое блокирует процесс.
+        if ($installed -and $shortcutsReady -and $setupProcesses.Count -gt 0 -and
+            ($idleSeconds -ge $dialogCloseIdleSeconds) -and
+            ($configurationReady -or $idleSeconds -ge $idleFallbackSeconds)) {
+            Write-Host '  Office установлен. Закрываю окно завершения установщика...' -ForegroundColor DarkGray
+            Write-VInstallLog -Message ("Авторежим: установка Office завершена (простой установщика {0} сек.), закрываю окно завершения: {1}" -f [int]$idleSeconds, $stateText)
+            $closed = Close-VInstallOfficeSetupWindow
+            Write-VInstallLog -Message ("Авторежим: ожидание Office завершено за {0} сек.; окно установщика закрыто: {1}; {2}" -f $elapsed, $closed, $stateText)
             return $true
         }
 
