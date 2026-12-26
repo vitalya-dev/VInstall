@@ -91,7 +91,8 @@ function Test-VInstallOfficeConfigurationReady {
 function Get-VInstallOfficeSetupProcesses {
     <#
         Возвращает процессы установщика Office, относящиеся к integrations/Office и Click-to-Run.
-        Для каждого процесса отдаёт PID, имя, путь и суммарное время ЦП (KernelModeTime + UserModeTime).
+        Для каждого процесса отдаёт PID, имя, путь, суммарное время ЦП (KernelModeTime + UserModeTime),
+        признак наличия окна (HasWindow) и заголовок окна (WindowTitle).
         Время ЦП нужно, чтобы отличить идущую установку от окна «Office установлен — Закрыть»,
         которое висит без нагрузки и ждёт нажатия кнопки.
     #>
@@ -120,6 +121,9 @@ function Get-VInstallOfficeSetupProcesses {
         $path = $null
         $cpuTicks = [int64]0
 
+        $hasWindow = $false
+        $windowTitle = ''
+
         try {
             if ($process.PSObject.Properties['ProcessId']) {
                 $processId = [int]$process.ProcessId
@@ -138,8 +142,18 @@ function Get-VInstallOfficeSetupProcesses {
             continue
         }
 
+        try {
+            $liveProcess = Get-Process -Id $processId -ErrorAction Stop
+            if ($liveProcess.MainWindowHandle -ne [IntPtr]::Zero) {
+                $hasWindow = $true
+                $windowTitle = [string]$liveProcess.MainWindowTitle
+            }
+        } catch {
+            # Процесс уже завершился или недоступен — окна нет.
+        }
+
         if ($name -ieq 'OfficeC2RClient' -or $name -ieq 'OfficeSetup') {
-            $result += [pscustomobject]@{ ProcessId = $processId; Name = $name; Path = $path; CpuTicks = $cpuTicks }
+            $result += [pscustomobject]@{ ProcessId = $processId; Name = $name; Path = $path; CpuTicks = $cpuTicks; HasWindow = $hasWindow; WindowTitle = $windowTitle }
             continue
         }
 
@@ -149,7 +163,7 @@ function Get-VInstallOfficeSetupProcesses {
             $fullPath = [System.IO.Path]::GetFullPath($path)
             if ($fullPath.StartsWith($officePrefix, [System.StringComparison]::OrdinalIgnoreCase) -or
                 ($null -ne $clickToRunPrefix -and $fullPath.StartsWith($clickToRunPrefix, [System.StringComparison]::OrdinalIgnoreCase))) {
-                $result += [pscustomobject]@{ ProcessId = $processId; Name = $name; Path = $path; CpuTicks = $cpuTicks }
+                $result += [pscustomobject]@{ ProcessId = $processId; Name = $name; Path = $path; CpuTicks = $cpuTicks; HasWindow = $hasWindow; WindowTitle = $windowTitle }
             }
         } catch {
             continue
@@ -171,10 +185,22 @@ function Close-VInstallOfficeSetupWindow {
         return $true
     }
 
-    Write-VInstallLog -Message ("Office: закрываю окно завершения установщика; процессов: {0}; PID: {1}" -f `
-        $processes.Count, (($processes | ForEach-Object { $_.ProcessId }) -join ', '))
+    # Закрываем и при необходимости завершаем только процессы с окном.
+    # Фоновые OfficeSetup.exe/OfficeC2RClient.exe без окна не трогаем: они могут
+    # обслуживать установку или обновление и не являются окном «Office установлен — Закрыть».
+    $targets = @($processes | Where-Object { $_.HasWindow })
+    if ($targets.Count -eq 0) {
+        Write-VInstallLog -Message ("Office: окно завершения установщика не найдено; процессов установщика: {0}; PID: {1}" -f `
+            $processes.Count, (($processes | ForEach-Object { $_.ProcessId }) -join ', ')) -Level 'WARN'
+        return $false
+    }
 
-    foreach ($item in $processes) {
+    Write-VInstallLog -Message ("Office: закрываю окно завершения установщика; процессов с окном: {0}; PID: {1}; заголовки: {2}" -f `
+        $targets.Count,
+        (($targets | ForEach-Object { $_.ProcessId }) -join ', '),
+        (($targets | ForEach-Object { $_.WindowTitle }) -join ' | '))
+
+    foreach ($item in $targets) {
         try {
             $process = Get-Process -Id $item.ProcessId -ErrorAction Stop
             if ($process.MainWindowHandle -ne [IntPtr]::Zero) {
@@ -185,31 +211,37 @@ function Close-VInstallOfficeSetupWindow {
         }
     }
 
+    $targetIds = @($targets | ForEach-Object { $_.ProcessId })
     $deadline = (Get-Date).AddSeconds(10)
     while ((Get-Date) -lt $deadline) {
-        if (@(Get-VInstallOfficeSetupProcesses).Count -eq 0) {
+        $alive = @($targetIds | Where-Object { Get-Process -Id $_ -ErrorAction SilentlyContinue })
+        if ($alive.Count -eq 0) {
             Write-VInstallLog -Message 'Office: окно завершения установщика закрыто.'
             return $true
         }
         Start-Sleep -Seconds 1
     }
 
-    foreach ($item in @(Get-VInstallOfficeSetupProcesses)) {
+    foreach ($processId in $targetIds) {
+        if (-not (Get-Process -Id $processId -ErrorAction SilentlyContinue)) {
+            continue
+        }
         try {
-            Stop-Process -Id $item.ProcessId -Force -ErrorAction Stop
-            Write-VInstallLog -Message ("Office: процесс установщика PID {0} завершён принудительно." -f $item.ProcessId) -Level 'WARN'
+            Stop-Process -Id $processId -Force -ErrorAction Stop
+            Write-VInstallLog -Message ("Office: процесс установщика PID {0} завершён принудительно." -f $processId) -Level 'WARN'
         } catch {
-            Write-VInstallLog -Message ("Office: не удалось завершить процесс PID {0}: {1}" -f $item.ProcessId, $_.Exception.Message) -Level 'WARN'
+            Write-VInstallLog -Message ("Office: не удалось завершить процесс PID {0}: {1}" -f $processId, $_.Exception.Message) -Level 'WARN'
         }
     }
 
     Start-Sleep -Seconds 2
-    if (@(Get-VInstallOfficeSetupProcesses).Count -eq 0) {
+    $alive = @($targetIds | Where-Object { Get-Process -Id $_ -ErrorAction SilentlyContinue })
+    if ($alive.Count -eq 0) {
         Write-VInstallLog -Message 'Office: окно завершения установщика закрыто.'
         return $true
     }
 
-    Write-VInstallLog -Message 'Office: окно завершения установщика не удалось закрыть.' -Level 'WARN'
+    Write-VInstallLog -Message ("Office: окно завершения установщика не удалось закрыть; PID: {0}" -f ($alive -join ', ')) -Level 'WARN'
     return $false
 }
 
