@@ -162,11 +162,10 @@ function Wait-VInstallOfficeInstalled {
         [int]$IntervalSeconds = 10
     )
 
-    $waitStarted = Get-Date
-    $deadline = $waitStarted.AddSeconds($MaxSeconds)
+    $timer = [System.Diagnostics.Stopwatch]::StartNew()
     $announced = $false
     $lastLoggedState = ''
-    $lastStateLogAt = [DateTime]::MinValue
+    $lastStateLogSeconds = -1e9
     $dialogCloseIdleSeconds = 20
     $idleFallbackSeconds = 60
     # Прирост времени ЦП меньше 0.1 сек. считаем шумом.
@@ -183,24 +182,24 @@ function Wait-VInstallOfficeInstalled {
         $shortcutsReady = if ($installed) { Test-VInstallOfficeShortcutsReady } else { $false }
         $configurationReady = if ($installed) { Test-VInstallOfficeConfigurationReady } else { $false }
 
-        $now = Get-Date
+        $nowSeconds = $timer.Elapsed.TotalSeconds
         $idleSeconds = 0.0
         if ($setupProcesses.Count -gt 0) {
             $newSamples = @{}
             $minIdle = [double]::MaxValue
             foreach ($item in $setupProcesses) {
                 $sampleKey = [string]$item.ProcessId
-                $since = $now
+                $since = $nowSeconds
                 if ($cpuSamples.ContainsKey($sampleKey)) {
                     $previous = $cpuSamples[$sampleKey]
                     if ($item.CpuTicks -gt ($previous.CpuTicks + $cpuActiveThresholdTicks)) {
-                        $since = $now
+                        $since = $nowSeconds
                     } else {
-                        $since = $previous.Since
+                        $since = $previous.SinceSeconds
                     }
                 }
-                $newSamples[$sampleKey] = [pscustomobject]@{ CpuTicks = $item.CpuTicks; Since = $since }
-                $itemIdle = ($now - $since).TotalSeconds
+                $newSamples[$sampleKey] = [pscustomobject]@{ CpuTicks = $item.CpuTicks; SinceSeconds = $since }
+                $itemIdle = $nowSeconds - $since
                 if ($itemIdle -lt $minIdle) {
                     $minIdle = $itemIdle
                 }
@@ -211,7 +210,7 @@ function Wait-VInstallOfficeInstalled {
             $cpuSamples = @{}
         }
 
-        $elapsed = [int]((Get-Date) - $waitStarted).TotalSeconds
+        $elapsed = [int]$timer.Elapsed.TotalSeconds
         $processList = if ($setupProcesses.Count -gt 0) {
             ($setupProcesses | ForEach-Object { "{0}:{1}" -f $_.Name, $_.ProcessId }) -join ', '
         } else {
@@ -219,10 +218,10 @@ function Wait-VInstallOfficeInstalled {
         }
         $stateText = "установщик запущен: $setupRunning; Office установлен: $installed; ярлыки Office: $shortcutsReady; признаки завершения Click-to-Run: $configurationReady; простой установщика: $([int]$idleSeconds) сек.; окон установщика: $($windowProcesses.Count); процессы: $processList"
 
-        if ($elapsed -eq 0 -or $stateText -ne $lastLoggedState -or ((Get-Date) - $lastStateLogAt).TotalSeconds -ge 60) {
+        if ($elapsed -eq 0 -or $stateText -ne $lastLoggedState -or ($nowSeconds - $lastStateLogSeconds) -ge 60) {
             Write-VInstallLog -Message ("Авторежим: проверка Office (прошло {0} сек.): {1}" -f $elapsed, $stateText)
             $lastLoggedState = $stateText
-            $lastStateLogAt = Get-Date
+            $lastStateLogSeconds = $nowSeconds
         }
 
         if (-not $setupRunning -and $installed -and $shortcutsReady) {
@@ -252,7 +251,7 @@ function Wait-VInstallOfficeInstalled {
             $announced = $true
         }
 
-        $remaining = [int](($deadline - (Get-Date)).TotalSeconds)
+        $remaining = [int]($MaxSeconds - $timer.Elapsed.TotalSeconds)
         if ($remaining -le 0) {
             Write-VInstallLog -Message ("Авторежим: истекло время ожидания Office ({0} сек.): {1}" -f $MaxSeconds, $stateText) -Level 'WARN'
             return $false
@@ -306,10 +305,10 @@ function Wait-VInstallInternetConnection {
     Write-Host '  Интернет недоступен. Жду подключения...' -ForegroundColor Yellow
     Write-VInstallLog -Message ("Авторежим: интернет недоступен, ожидание до {0} сек. (интервал проверки {1} сек.)." -f $MaxSeconds, $IntervalSeconds) -Level 'WARN'
 
-    $deadline = (Get-Date).AddSeconds($MaxSeconds)
+    $timer = [System.Diagnostics.Stopwatch]::StartNew()
     $checkNumber = 0
-    while ((Get-Date) -lt $deadline) {
-        $remaining = [int](($deadline - (Get-Date)).TotalSeconds)
+    while ($timer.Elapsed.TotalSeconds -lt $MaxSeconds) {
+        $remaining = [int]($MaxSeconds - $timer.Elapsed.TotalSeconds)
         if ($remaining -le 0) { break }
 
         Write-Host ("  Ожидание интернета: осталось {0} сек." -f $remaining) -ForegroundColor DarkYellow
@@ -391,7 +390,7 @@ function Invoke-AutoSetup {
         [pscustomobject]@{ Number = 7; Title = 'Ярлыки и значки'; Action = { Invoke-Shortcuts }; BackgroundLaunch = $false }
     )
 
-    $autoStartedAt = Get-Date
+    $autoTimer = [System.Diagnostics.Stopwatch]::StartNew()
     Write-VInstallLog -Message ("Старт автоматического режима (все этапы). Этапов: {0}" -f $stages.Count)
     foreach ($stage in $stages) {
         Write-VInstallLog -Message ("Авторежим: план этапа {0}: {1}; фоновый запуск: {2}" -f $stage.Number, $stage.Title, $stage.BackgroundLaunch)
@@ -400,7 +399,7 @@ function Invoke-AutoSetup {
     $completed = 0
     $failed = 0
     foreach ($stage in $stages) {
-        $stageStartedAt = Get-Date
+        $stageTimer = [System.Diagnostics.Stopwatch]::StartNew()
         Write-Host ''
         Write-Host ("--- Этап {0}: {1} ---" -f $stage.Number, $stage.Title) -ForegroundColor Cyan
         Write-VInstallLog -Message ("Авторежим: этап {0} — {1}" -f $stage.Number, $stage.Title)
@@ -410,9 +409,9 @@ function Invoke-AutoSetup {
             $stageResult = & $stage.Action
         } catch {
             Write-VInstallErrorLog -Context ("Авторежим: исключение на этапе {0} ({1})" -f $stage.Number, $stage.Title) -ErrorRecord $_
-            $stageResult = New-VInstallResult -Name $stage.Title -Ok $false -Error $_.Exception.Message -Duration ((Get-Date) - $stageStartedAt)
+            $stageResult = New-VInstallResult -Name $stage.Title -Ok $false -Error $_.Exception.Message -Duration $stageTimer.Elapsed
         }
-        $stageDuration = (Get-Date) - $stageStartedAt
+        $stageDuration = $stageTimer.Elapsed
 
         if ($null -eq $stageResult -and $stage.BackgroundLaunch) {
             # Успешный фоновый запуск не возвращает результат — это не ошибка этапа.
@@ -442,13 +441,13 @@ function Invoke-AutoSetup {
             Write-Host '[ВНИМАНИЕ] Установщик сообщил, что требуется перезагрузка.' -ForegroundColor Yellow
             Write-Host 'Автоматический режим остановлен, чтобы не продолжать без перезагрузки.' -ForegroundColor Yellow
             Write-VInstallLog -Message ("Авторежим остановлен: требуется перезагрузка после этапа {0} ({1})" -f $stage.Number, $stage.Title) -Level 'WARN'
-            return New-VInstallResult -Name 'Автоматический режим' -Ok $true -RebootHint $true -Duration ((Get-Date) - $autoStartedAt)
+            return New-VInstallResult -Name 'Автоматический режим' -Ok $true -RebootHint $true -Duration $autoTimer.Elapsed
         }
 
         $completed++
     }
 
-    $autoDuration = (Get-Date) - $autoStartedAt
+    $autoDuration = $autoTimer.Elapsed
     Write-VInstallLog -Message ("Авторежим завершён. Выполнено этапов: {0}; с ошибками: {1}; длительность: {2}" -f $completed, $failed, $autoDuration.ToString('hh\:mm\:ss'))
     return New-VInstallResult -Name ("Автоматический режим завершён (выполнено этапов: {0})" -f $completed) -Ok $true -Duration $autoDuration
 }
