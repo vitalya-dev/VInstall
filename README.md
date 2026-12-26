@@ -20,6 +20,14 @@
 - `config/`, `software/`, `integrations/`, `wifi_profiles/`, `logs/` и `temp/` не изменяются.
 - Принудительно использовать архив GitHub: `powershell -NoProfile -ExecutionPolicy Bypass -File .\Update.ps1 -Archive`.
 
+### Обновление `integrations` с компьютера разработчика
+
+- Двойной клик по `update-integrations.bat` или запуск `Update-Integrations.ps1` на флешке, подключённой к компьютеру разработчика.
+- Скрипт автоматически ищет рабочую копию VInstall на локальных дисках (`X:\Install\VInstall`, `X:\VInstall`, `X:\Projects\VInstall`, `X:\dev\VInstall`) и берёт папку `integrations` из неё.
+- Можно указать путь вручную: `powershell -NoProfile -ExecutionPolicy Bypass -File .\Update-Integrations.ps1 -Source "X:\путь\к\VInstall"`.
+- Копируются только новые или более свежие файлы источника (`robocopy /E /XO`), файлы на флешке не удаляются.
+- `logs` и `sdi.cfg` не синхронизируются.
+
 ## Структура
 
 Архитектура, ответственность скриптов и контракты функций описаны в `AGENTS.md`, раздел 12.

@@ -95,8 +95,10 @@ function Invoke-ArchiveUpdate {
         $rootFiles = @(
             'Start.ps1'
             'Update.ps1'
+            'Update-Integrations.ps1'
             'start.bat'
             'update.bat'
+            'update-integrations.bat'
             'AGENTS.md'
             'README.md'
             '.gitignore'
