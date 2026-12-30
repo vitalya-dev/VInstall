@@ -109,6 +109,7 @@ function Wait-VInstallOfficeDelay {
         }
     }
 }
+
 function Test-VInstallInternetConnection {
     <#
         Быстрая проверка доступа в сеть. Только проверка, без загрузок.
@@ -137,10 +138,13 @@ function Wait-VInstallInternetConnection {
     <#
         Ждёт появления сети, если сразу интернета нет.
         Ограничено по времени, чтобы авторежим не висел бесконечно.
+        Если есть XML-профили Wi-Fi и появился Wi-Fi адаптер, импортирует профили
+        и периодически повторяет подключение. На ПК без Wi-Fi адаптера просто проверяет интернет.
     #>
     param(
         [int]$MaxSeconds = 300,
-        [int]$IntervalSeconds = 5
+        [int]$IntervalSeconds = 5,
+        [int]$WiFiReconnectSeconds = 20
     )
 
     if (Test-VInstallInternetConnection) {
@@ -148,14 +152,50 @@ function Wait-VInstallInternetConnection {
         return $true
     }
 
+    $wifiProfileNames = @(Get-VInstallWiFiProfileNames)
+    $wifiProfileCount = $wifiProfileNames.Count
+    $wifiAdapterLogged = $false
+    $wifiImported = $false
+    $wifiConnectAttempts = 0
+    $nextWifiConnectSeconds = 0.0
+
     Write-Host '  Интернет недоступен. Жду подключения...' -ForegroundColor Yellow
-    Write-VInstallLog -Message ("Авторежим: интернет недоступен, ожидание до {0} сек. (интервал проверки {1} сек.)." -f $MaxSeconds, $IntervalSeconds) -Level 'WARN'
+    Write-VInstallLog -Message ("Авторежим: интернет недоступен, ожидание до {0} сек. (интервал проверки {1} сек.); Wi-Fi профилей: {2}." -f $MaxSeconds, $IntervalSeconds, $wifiProfileCount) -Level 'WARN'
 
     $timer = [System.Diagnostics.Stopwatch]::StartNew()
     $checkNumber = 0
     while ($timer.Elapsed.TotalSeconds -lt $MaxSeconds) {
         $remaining = [int]($MaxSeconds - $timer.Elapsed.TotalSeconds)
         if ($remaining -le 0) { break }
+
+        if ($wifiProfileCount -gt 0) {
+            $adapter = Get-VInstallWiFiAdapter
+            if ($null -ne $adapter) {
+                if (-not $wifiAdapterLogged) {
+                    $wifiAdapterLogged = $true
+                    Write-Host ("  Wi-Fi адаптер найден: {0}" -f $adapter.Description) -ForegroundColor DarkGray
+                    Write-VInstallLog -Message ("Авторежим: Wi-Fi адаптер найден: {0} ({1}); импортирую профили и подключаюсь." -f $adapter.Name, $adapter.Description)
+                }
+
+                $nowSeconds = $timer.Elapsed.TotalSeconds
+                if (-not $wifiImported -and $nowSeconds -ge $nextWifiConnectSeconds) {
+                    $wifiConnectAttempts++
+                    Write-VInstallLog -Message ("Авторежим: импорт и подключение Wi-Fi профилей в ожидании интернета (попытка {0})." -f $wifiConnectAttempts)
+                    $importResult = Invoke-WiFiImport
+                    if ($null -eq $importResult -or $importResult.Ok) {
+                        $wifiImported = $true
+                    } else {
+                        Write-VInstallLog -Message ("Авторежим: импорт Wi-Fi профилей завершился с ошибкой: {0}" -f $importResult.Error) -Level 'WARN'
+                    }
+                    $nextWifiConnectSeconds = $nowSeconds + $WiFiReconnectSeconds
+                } elseif ($wifiImported -and $nowSeconds -ge $nextWifiConnectSeconds) {
+                    $wifiConnectAttempts++
+                    Write-VInstallLog -Message ("Авторежим: повторная попытка подключения Wi-Fi (попытка {0})." -f $wifiConnectAttempts)
+                    Connect-VInstallWiFiProfiles -ProfileNames $wifiProfileNames
+                    $nextWifiConnectSeconds = $nowSeconds + $WiFiReconnectSeconds
+                }
+            }
+        }
 
         Write-Host ("  Ожидание интернета: осталось {0} сек." -f $remaining) -ForegroundColor DarkYellow
         $sleepSeconds = [int][Math]::Min($IntervalSeconds, [Math]::Max(1, $remaining))
@@ -170,8 +210,26 @@ function Wait-VInstallInternetConnection {
         Write-VInstallLog -Message ("Авторежим: проверка интернета {0}: сети пока нет." -f $checkNumber)
     }
 
-    Write-VInstallLog -Message ("Авторежим: интернет не появился за {0} сек. (проверок: {1})." -f $MaxSeconds, $checkNumber) -Level 'WARN'
+    Write-VInstallLog -Message ("Авторежим: интернет не появился за {0} сек. (проверок: {1}; попыток Wi-Fi: {2})." -f $MaxSeconds, $checkNumber, $wifiConnectAttempts) -Level 'WARN'
     return $false
+}
+
+function Invoke-AutoSetupWiFiStage {
+    <#
+        Этап Wi-Fi в авторежиме: если беспроводного адаптера нет (стационарный ПК
+        или драйвер ещё не установлен), этап пропускается без ошибки.
+        Если адаптер появится позже, профили импортирует и подключение повторит
+        Wait-VInstallInternetConnection.
+    #>
+    $adapter = Get-VInstallWiFiAdapter
+    if ($null -eq $adapter) {
+        Write-Host '  Wi-Fi адаптер не найден — импорт профилей пропущен.' -ForegroundColor DarkGray
+        Write-VInstallLog -Message 'Авторежим: Wi-Fi адаптер не найден — этап Wi-Fi пропущен (стационарный ПК или драйвер ещё не установлен).' -Level 'WARN'
+        return New-VInstallResult -Name 'Wi-Fi (адаптер не найден)' -Ok $true -Skipped $true
+    }
+
+    Write-VInstallLog -Message ("Авторежим: Wi-Fi адаптер найден: {0} ({1}); импорт профилей." -f $adapter.Name, $adapter.Description)
+    return Invoke-WiFiImport
 }
 
 function Invoke-AutoSetupActivationStage {
@@ -232,7 +290,7 @@ function Invoke-AutoSetup {
         [pscustomobject]@{ Number = 1; Title = 'Драйверы (SDI)'; Action = { Invoke-DriverInstall }; BackgroundLaunch = $true },
         [pscustomobject]@{ Number = 2; Title = 'Программы из software'; Action = { Invoke-AutoSetupPrograms }; BackgroundLaunch = $false },
         [pscustomobject]@{ Number = 3; Title = 'Microsoft Office 2021'; Action = { Invoke-OfficeInstall }; BackgroundLaunch = $true },
-        [pscustomobject]@{ Number = 4; Title = 'Wi-Fi'; Action = { Invoke-WiFiImport }; BackgroundLaunch = $false },
+        [pscustomobject]@{ Number = 4; Title = 'Wi-Fi'; Action = { Invoke-AutoSetupWiFiStage }; BackgroundLaunch = $false },
         [pscustomobject]@{ Number = 5; Title = 'Win11Debloat'; Action = { Invoke-Debloat -Mode Run }; BackgroundLaunch = $true },
         [pscustomobject]@{ Number = 6; Title = 'Активация (MAS)'; Action = { Invoke-AutoSetupActivationStage }; BackgroundLaunch = $true },
         [pscustomobject]@{ Number = 7; Title = 'Ярлыки и значки'; Action = { Invoke-Shortcuts }; BackgroundLaunch = $false }
