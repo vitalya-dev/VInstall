@@ -162,7 +162,7 @@ function Wait-VInstallOfficeInstalled {
         $true возвращается, если установка подтверждена.
     #>
     param(
-        [int]$MaxSeconds = 900,
+        [int]$MaxSeconds = 300,
         [int]$IntervalSeconds = 10
     )
 
@@ -344,8 +344,8 @@ function Invoke-AutoSetupActivationStage {
         Отсутствие Office не отменяет активацию: это значит, что установка ещё идёт.
     #>
     Write-VInstallLog -Message 'Авторежим: этап активации — ожидание Office и интернета.'
-    $officeStatus = 'не найден после ожидания 15 минут'
-    $officeOk = Wait-VInstallOfficeInstalled -MaxSeconds 900 -IntervalSeconds 10
+    $officeStatus = 'не найден после ожидания 5 минут'
+    $officeOk = Wait-VInstallOfficeInstalled -MaxSeconds 300 -IntervalSeconds 10
 
     if ($null -eq $officeOk) {
         $officeStatus = 'ожидание пропущено пользователем'
@@ -356,8 +356,8 @@ function Invoke-AutoSetupActivationStage {
         Write-Host '  Office: найден' -ForegroundColor DarkGray
         Write-VInstallLog -Message 'Авторежим: ожидание Office завершено успешно.'
     } else {
-        Write-Host '[ВНИМАНИЕ] Office не найден после ожидания 15 минут. Активацию запускаем всё равно.' -ForegroundColor Yellow
-        Write-VInstallLog -Message 'Авторежим: Office не найден после ожидания 15 минут; активация запускается всё равно.' -Level 'WARN'
+        Write-Host '[ВНИМАНИЕ] Office не найден после ожидания 5 минут. Активацию запускаем всё равно.' -ForegroundColor Yellow
+        Write-VInstallLog -Message 'Авторежим: Office не найден после ожидания 5 минут; активация запускается всё равно.' -Level 'WARN'
     }
 
     $internetOk = Wait-VInstallInternetConnection -MaxSeconds 300 -IntervalSeconds 5
