@@ -53,6 +53,41 @@ function Read-VInstallKey {
     return [string]$ch
 }
 
+function Wait-VInstallSecondsOrKey {
+    <#
+        Ждёт указанное число секунд, но прерывается при нажатии любой клавиши.
+        Возвращает $true, если пользователь нажал клавишу, и $false, если время вышло.
+        Нажатая клавиша поглощается, чтобы не попасть в следующее чтение ввода.
+        Если консольный ввод недоступен, просто дожидается окончания интервала.
+    #>
+    param(
+        [Parameter(Mandatory = $true)]
+        [int]$Seconds
+    )
+
+    if ($Seconds -le 0) { return $false }
+
+    $timer = [System.Diagnostics.Stopwatch]::StartNew()
+    try {
+        while ($timer.Elapsed.TotalSeconds -lt $Seconds) {
+            if ([Console]::KeyAvailable) {
+                [void][Console]::ReadKey($true)
+                return $true
+            }
+
+            $remainingMs = [int](($Seconds * 1000) - $timer.Elapsed.TotalMilliseconds)
+            if ($remainingMs -le 0) { break }
+            Start-Sleep -Milliseconds ([Math]::Min(100, $remainingMs))
+        }
+    } catch {
+        # Консольный ввод недоступен (например, перенаправлен) — спим оставшееся время.
+        $remainingMs = [int](($Seconds * 1000) - $timer.Elapsed.TotalMilliseconds)
+        if ($remainingMs -gt 0) { Start-Sleep -Milliseconds $remainingMs }
+    }
+
+    return $false
+}
+
 function Read-VInstallChoice {
     <#
         Читает выбор из меню без обязательного Enter.

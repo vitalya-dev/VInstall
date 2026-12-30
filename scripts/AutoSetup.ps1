@@ -156,6 +156,10 @@ function Wait-VInstallOfficeInstalled {
 
         Простой определяется по времени ЦП процессов, а не по проценту загрузки:
         процесс, который показывает окно и ждёт кнопку, не увеличивает KernelModeTime/UserModeTime.
+
+        Ожидание можно прервать нажатием любой клавиши: тогда функция сразу возвращает $null,
+        а установка Office продолжается в фоне. При истечении MaxSeconds возвращается $false.
+        $true возвращается, если установка подтверждена.
     #>
     param(
         [int]$MaxSeconds = 900,
@@ -257,9 +261,15 @@ function Wait-VInstallOfficeInstalled {
             return $false
         }
 
-        Write-Host ("  Ожидание Office: осталось {0} сек." -f $remaining) -ForegroundColor DarkYellow
+        Write-Host ("  Ожидание Office: осталось {0} сек. (любая клавиша — пропустить)" -f $remaining) -ForegroundColor DarkYellow
         $sleepSeconds = [int][Math]::Min($IntervalSeconds, [Math]::Max(1, $remaining))
-        Start-Sleep -Seconds $sleepSeconds
+        $skippedByUser = Wait-VInstallSecondsOrKey -Seconds $sleepSeconds
+        if ($skippedByUser) {
+            $elapsed = [int]$timer.Elapsed.TotalSeconds
+            Write-Host '  Ожидание Office пропущено пользователем. Продолжаю сценарий.' -ForegroundColor Yellow
+            Write-VInstallLog -Message ("Авторежим: ожидание Office прервано пользователем через {0} сек.: {1}" -f $elapsed, $stateText) -Level 'WARN'
+            return $null
+        }
     }
 }
 
@@ -334,9 +344,15 @@ function Invoke-AutoSetupActivationStage {
         Отсутствие Office не отменяет активацию: это значит, что установка ещё идёт.
     #>
     Write-VInstallLog -Message 'Авторежим: этап активации — ожидание Office и интернета.'
+    $officeStatus = 'не найден после ожидания 15 минут'
     $officeOk = Wait-VInstallOfficeInstalled -MaxSeconds 900 -IntervalSeconds 10
 
-    if ($officeOk) {
+    if ($null -eq $officeOk) {
+        $officeStatus = 'ожидание пропущено пользователем'
+        Write-Host '[ПРОПУСК] Ожидание Office прервано пользователем. Активацию запускаем всё равно.' -ForegroundColor Yellow
+        Write-VInstallLog -Message 'Авторежим: ожидание Office пропущено пользователем; активация запускается всё равно.' -Level 'WARN'
+    } elseif ($officeOk) {
+        $officeStatus = 'найден'
         Write-Host '  Office: найден' -ForegroundColor DarkGray
         Write-VInstallLog -Message 'Авторежим: ожидание Office завершено успешно.'
     } else {
@@ -354,7 +370,7 @@ function Invoke-AutoSetupActivationStage {
         Write-VInstallLog -Message 'Авторежим: ожидание интернета завершено успешно.'
     }
 
-    Write-VInstallLog -Message ("Авторежим: ожидание перед активацией завершено (Office: {0}; интернет: {1}), запускаю MAS." -f $officeOk, $internetOk)
+    Write-VInstallLog -Message ("Авторежим: ожидание перед активацией завершено (Office: {0}; интернет: {1}), запускаю MAS." -f $officeStatus, $internetOk)
     $activationResult = Invoke-Activation -Mode Run
     if ($null -eq $activationResult) {
         Write-VInstallLog -Message 'Авторежим: MAS запущен в фоне.'
